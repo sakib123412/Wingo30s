@@ -1,0 +1,6 @@
+{
+  "name": "Wingo AI Bot",
+  "description": "AI-powered Wingo 30s signal analysis, customizable step management, and virtual balance simulation dashboard with Bengali AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

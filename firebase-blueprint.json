@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "UserConfig": {
+      "title": "UserConfig",
+      "description": "Per-user simulation configuration, step-maker rules, virtual wallet state, and preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated user UID." },
+        "initialBet": { "type": "number", "description": "Initial simulated bet amount in BDT." },
+        "maxSteps": { "type": "integer", "description": "Maximum number of progression steps." },
+        "multiplier": { "type": "number", "description": "Bet multiplier after a simulated loss." },
+        "resetAmount": { "type": "number", "description": "Amount to reset to after a simulated win." },
+        "maxBetLimit": { "type": "number", "description": "Maximum single virtual bet cap in BDT." },
+        "stopLossLimit": { "type": "number", "description": "Stop simulation when loss reaches this BDT threshold (0 disables)." },
+        "takeProfitLimit": { "type": "number", "description": "Stop simulation when profit reaches this BDT threshold (0 disables)." },
+        "virtualBalance": { "type": "number", "description": "Current virtual BDT balance." },
+        "startingBalance": { "type": "number", "description": "Initial virtual BDT balance used for P/L calculation." },
+        "language": { "type": "string", "enum": ["bn", "en"], "description": "AI assistant display language." },
+        "darkTheme": { "type": "boolean", "description": "Whether dark cyber theme is active." },
+        "soundEnabled": { "type": "boolean", "description": "Whether subtle UI audio feedback is enabled." },
+        "selectedPlatform": { "type": "string", "enum": ["DKWIN", "HGNICE"], "description": "Currently highlighted external platform card." },
+        "currentStep": { "type": "integer", "description": "Active progression step index (1-based)." },
+        "totalBets": { "type": "integer", "description": "Total simulated bets placed." },
+        "totalWins": { "type": "integer", "description": "Total simulated wins." },
+        "totalLosses": { "type": "integer", "description": "Total simulated losses." },
+        "netProfitLoss": { "type": "number", "description": "Cumulative virtual profit or loss in BDT." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "initialBet",
+        "maxSteps",
+        "multiplier",
+        "resetAmount",
+        "maxBetLimit",
+        "stopLossLimit",
+        "takeProfitLimit",
+        "virtualBalance",
+        "startingBalance",
+        "language",
+        "darkTheme",
+        "soundEnabled",
+        "selectedPlatform",
+        "currentStep",
+        "totalBets",
+        "totalWins",
+        "totalLosses",
+        "netProfitLoss",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SimRound": {
+      "title": "SimRound",
+      "description": "Immutable record of a simulated 30-second Wingo round.",
+      "type": "object",
+      "properties": {
+        "roundId": { "type": "string", "description": "Simulated round identifier." },
+        "signal": { "type": "string", "enum": ["BIG", "SMALL"], "description": "Signal direction evaluated for the round." },
+        "confidence": { "type": "integer", "description": "Indicative confidence score (0-100)." },
+        "betAmount": { "type": "number", "description": "Virtual BDT amount wagered in the simulation." },
+        "resultNumber": { "type": "integer", "description": "Simulated outcome digit (0-9)." },
+        "resultLabel": { "type": "string", "enum": ["BIG", "SMALL"], "description": "BIG (5-9) or SMALL (0-4)." },
+        "outcome": { "type": "string", "enum": ["WIN", "LOSS"], "description": "Simulation outcome." },
+        "stepNumber": { "type": "integer", "description": "Step number used for this round." },
+        "balanceAfter": { "type": "number", "description": "Virtual balance after resolving this round." },
+        "profitDelta": { "type": "number", "description": "Net virtual balance change for this round." },
+        "aiReason": { "type": "string", "description": "Brief rationale behind the simulated signal." },
+        "mode": { "type": "string", "enum": ["AUTO", "MANUAL"], "description": "Whether round was placed by Auto Bet or manually." },
+        "dataSource": { "type": "string", "enum": ["SIMULATED"], "description": "Explicit origin label distinguishing simulation from live data." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "roundId",
+        "signal",
+        "confidence",
+        "betAmount",
+        "resultNumber",
+        "resultLabel",
+        "outcome",
+        "stepNumber",
+        "balanceAfter",
+        "profitDelta",
+        "aiReason",
+        "mode",
+        "dataSource",
+        "createdAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message in the user's AI assistant chat history.",
+      "type": "object",
+      "properties": {
+        "sender": { "type": "string", "enum": ["USER", "AI"], "description": "Author role." },
+        "text": { "type": "string", "description": "Message text content." },
+        "roundContext": { "type": "string", "description": "Optional round ID referenced by this message." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["sender", "text", "createdAt"]
+    },
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Global admin-controlled Dragon panel theme, title, default platform, and responsible-use banner.",
+      "type": "object",
+      "properties": {
+        "dragonTheme": { "type": "string", "enum": ["ELECTRIC_BLUE", "NEON_PURPLE", "EMERALD_JADE", "SOLAR_GOLD"], "description": "Active Dragon panel visual theme." },
+        "dragonTitle": { "type": "string", "description": "Custom floating Dragon panel header title." },
+        "panelSubtitle": { "type": "string", "description": "Custom floating Dragon panel subtitle." },
+        "logoStyle": { "type": "string", "enum": ["DRAGON", "BOLT", "SHIELD", "CROWN"], "description": "Logo symbol rendered in the Dragon panel header and floating bot." },
+        "accentColorHex": { "type": "string", "description": "Optional hex color tint overriding the primary glow." },
+        "defaultPlatform": { "type": "string", "enum": ["DKWIN", "HGNICE"], "description": "Default platform code." },
+        "activeWebsiteUrl": { "type": "string", "description": "HTTPS URL loaded automatically in the Home Page WebView." },
+        "signalSourceMode": { "type": "string", "enum": ["SIMULATED_LOCAL", "AUTHORIZED_FEED", "GEMINI_AI"], "description": "Active signal source mode." },
+        "aiAssistantEnabled": { "type": "boolean", "description": "Whether the floating AI assistant is enabled." },
+        "aiDefaultLang": { "type": "string", "enum": ["bn", "en"], "description": "Default AI assistant language." },
+        "simulationEnabled": { "type": "boolean", "description": "Global simulation enable toggle." },
+        "noticeBannerBn": { "type": "string", "description": "Bengali responsible-use notice banner text." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "dragonTheme",
+        "dragonTitle",
+        "defaultPlatform",
+        "aiDefaultLang",
+        "simulationEnabled",
+        "noticeBannerBn",
+        "updatedAt"
+      ]
+    },
+    "ManagedWebsite": {
+      "title": "ManagedWebsite",
+      "description": "Admin-managed Home Page website URLs displayed in the WebView.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display name of the website." },
+        "url": { "type": "string", "description": "HTTPS website URL." },
+        "enabled": { "type": "boolean", "description": "Whether this site is selectable." },
+        "isDefault": { "type": "boolean", "description": "Whether this site opens by default on launch." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["name", "url", "enabled", "isDefault", "updatedAt"]
+    },
+    "SignalFeed": {
+      "title": "SignalFeed",
+      "description": "Admin-managed authorized signal-feed endpoint configuration (never stores raw API secrets).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display name for the signal feed." },
+        "feedUrl": { "type": "string", "description": "HTTPS endpoint URL of the authorized signal feed." },
+        "accessMode": { "type": "string", "enum": ["PUBLIC", "API_HEADER_REF"], "description": "Access mode; secret references only, never raw keys." },
+        "headerRefName": { "type": "string", "description": "Optional header reference name." },
+        "enabled": { "type": "boolean", "description": "Whether the feed is enabled." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "name",
+        "feedUrl",
+        "accessMode",
+        "headerRefName",
+        "enabled",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "AdminConfig" },
+      "description": "Readable by signed-in users, writable strictly by verified admin."
+    },
+    "/websites/{siteId}": {
+      "schema": { "$ref": "ManagedWebsite" },
+      "description": "Admin-managed Home Page website URLs, readable by signed-in users."
+    },
+    "/signalFeeds/{feedId}": {
+      "schema": { "$ref": "SignalFeed" },
+      "description": "Admin-only authorized signal-feed registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "UserConfig" },
+      "description": "Owner-isolated simulation configuration, virtual wallet state, and preferences (list allowed for verified admin)."
+    },
+    "/users/{userId}/rounds/{roundId}": {
+      "schema": { "$ref": "SimRound" },
+      "description": "Owner-isolated immutable simulated round history."
+    },
+    "/users/{userId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Owner-isolated AI assistant conversation log."
+    }
+  }
+}

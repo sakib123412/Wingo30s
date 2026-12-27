@@ -1,0 +1,267 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Strict verified admin email gate (no hardcoded credentials in frontend code)
+    function isVerifiedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'pkboss112211@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserConfig(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.initialBet is number && data.initialBet >= 0.1 && data.initialBet <= 100000 &&
+             data.maxSteps is int && data.maxSteps >= 1 && data.maxSteps <= 20 &&
+             data.multiplier is number && data.multiplier >= 1.0 && data.multiplier <= 10.0 &&
+             data.resetAmount is number && data.resetAmount >= 0.1 && data.resetAmount <= 100000 &&
+             data.maxBetLimit is number && data.maxBetLimit >= 0.1 && data.maxBetLimit <= 1000000 &&
+             data.stopLossLimit is number && data.stopLossLimit >= 0 && data.stopLossLimit <= 10000000 &&
+             data.takeProfitLimit is number && data.takeProfitLimit >= 0 && data.takeProfitLimit <= 10000000 &&
+             data.virtualBalance is number && data.virtualBalance >= 0 && data.virtualBalance <= 100000000 &&
+             data.startingBalance is number && data.startingBalance >= 1 && data.startingBalance <= 100000000 &&
+             data.language is string && data.language in ['bn', 'en'] &&
+             data.darkTheme is bool &&
+             data.soundEnabled is bool &&
+             data.selectedPlatform is string && data.selectedPlatform in ['DKWIN', 'HGNICE'] &&
+             data.currentStep is int && data.currentStep >= 1 && data.currentStep <= 20 &&
+             data.totalBets is int && data.totalBets >= 0 && data.totalBets <= 10000000 &&
+             data.totalWins is int && data.totalWins >= 0 && data.totalWins <= 10000000 &&
+             data.totalLosses is int && data.totalLosses >= 0 && data.totalLosses <= 10000000 &&
+             data.netProfitLoss is number && data.netProfitLoss >= -100000000 && data.netProfitLoss <= 100000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSimRound(data) {
+      return data.roundId is string && data.roundId.size() >= 1 && data.roundId.size() <= 40 &&
+             data.signal is string && data.signal in ['BIG', 'SMALL'] &&
+             data.confidence is int && data.confidence >= 0 && data.confidence <= 100 &&
+             data.betAmount is number && data.betAmount >= 0.1 && data.betAmount <= 1000000 &&
+             data.resultNumber is int && data.resultNumber >= 0 && data.resultNumber <= 9 &&
+             data.resultLabel is string && data.resultLabel in ['BIG', 'SMALL'] &&
+             data.outcome is string && data.outcome in ['WIN', 'LOSS'] &&
+             data.stepNumber is int && data.stepNumber >= 1 && data.stepNumber <= 20 &&
+             data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000 &&
+             data.profitDelta is number && data.profitDelta >= -1000000 && data.profitDelta <= 1000000 &&
+             data.aiReason is string && data.aiReason.size() <= 500 &&
+             data.mode is string && data.mode in ['AUTO', 'MANUAL'] &&
+             data.dataSource is string && data.dataSource == 'SIMULATED' &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.sender is string && data.sender in ['USER', 'AI'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             (!('roundContext' in data) || (data.roundContext is string && data.roundContext.size() <= 64)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAppConfig(data) {
+      return data.dragonTheme is string && data.dragonTheme in ['ELECTRIC_BLUE', 'NEON_PURPLE', 'EMERALD_JADE', 'SOLAR_GOLD'] &&
+             data.dragonTitle is string && data.dragonTitle.size() >= 1 && data.dragonTitle.size() <= 40 &&
+             (!('panelSubtitle' in data) || (data.panelSubtitle is string && data.panelSubtitle.size() <= 80)) &&
+             (!('logoStyle' in data) || (data.logoStyle is string && data.logoStyle in ['DRAGON', 'BOLT', 'SHIELD', 'CROWN'])) &&
+             (!('accentColorHex' in data) || (data.accentColorHex is string && data.accentColorHex.size() <= 16)) &&
+             data.defaultPlatform is string && data.defaultPlatform in ['DKWIN', 'HGNICE'] &&
+             (!('activeWebsiteUrl' in data) || (data.activeWebsiteUrl is string && data.activeWebsiteUrl.size() <= 300)) &&
+             (!('signalSourceMode' in data) || (data.signalSourceMode is string && data.signalSourceMode in ['SIMULATED_LOCAL', 'AUTHORIZED_FEED', 'GEMINI_AI'])) &&
+             (!('system1Enabled' in data) || data.system1Enabled is bool) &&
+             (!('system1Offset' in data) || (data.system1Offset is int && data.system1Offset >= 1 && data.system1Offset <= 200)) &&
+             (!('system2Enabled' in data) || data.system2Enabled is bool) &&
+             (!('activeSignalPriority' in data) || (data.activeSignalPriority is string && data.activeSignalPriority in ['SYSTEM_1', 'SYSTEM_2'])) &&
+             (!('externalDataFormat' in data) || (data.externalDataFormat is string && data.externalDataFormat in ['AUTO', 'JSON_OBJECT', 'JSON_ARRAY', 'PLAIN_TEXT'])) &&
+             (!('aiAssistantEnabled' in data) || data.aiAssistantEnabled is bool) &&
+             data.aiDefaultLang is string && data.aiDefaultLang in ['bn', 'en'] &&
+             data.simulationEnabled is bool &&
+             data.noticeBannerBn is string && data.noticeBannerBn.size() <= 200 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHistoricalPeriod(data) {
+      return data.periodId is string && data.periodId.size() >= 1 && data.periodId.size() <= 40 &&
+             data.resultLabel is string && data.resultLabel in ['BIG', 'SMALL'] &&
+             data.resultNumber is int && data.resultNumber >= 0 && data.resultNumber <= 9 &&
+             data.sequenceOrder is int && data.sequenceOrder >= 0 && data.sequenceOrder <= 100000000000000 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidManagedWebsite(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.url is string && data.url.size() >= 8 && data.url.size() <= 300 &&
+             data.url.matches('^https://.*') &&
+             data.enabled is bool &&
+             data.isDefault is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSignalFeed(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.feedUrl is string && data.feedUrl.size() >= 8 && data.feedUrl.size() <= 300 &&
+             data.accessMode is string && data.accessMode in ['PUBLIC', 'API_HEADER_REF'] &&
+             data.headerRefName is string && data.headerRefName.size() <= 60 &&
+             data.enabled is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Admin-managed global config (readable by signed-in users, writable strictly by verified admin)
+    match /appConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+      allow create, update: if isVerifiedAdmin() &&
+                               isValidId(configId) &&
+                               incoming().keys().hasAll([
+                                 'dragonTheme', 'dragonTitle', 'defaultPlatform',
+                                 'aiDefaultLang', 'simulationEnabled', 'noticeBannerBn', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'dragonTheme', 'dragonTitle', 'panelSubtitle', 'logoStyle',
+                                 'accentColorHex', 'defaultPlatform', 'activeWebsiteUrl',
+                                 'signalSourceMode', 'system1Enabled', 'system1Offset',
+                                 'system2Enabled', 'activeSignalPriority', 'externalDataFormat',
+                                 'aiAssistantEnabled', 'aiDefaultLang',
+                                 'simulationEnabled', 'noticeBannerBn', 'updatedAt'
+                               ]) &&
+                               isValidAppConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Admin-managed ordered Wingo 30S historical period results for SYSTEM 1
+    match /historicalPeriods/{recordId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isVerifiedAdmin() &&
+                               isValidId(recordId) &&
+                               incoming().keys().hasAll(['periodId', 'resultLabel', 'resultNumber', 'sequenceOrder', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['periodId', 'resultLabel', 'resultNumber', 'sequenceOrder', 'updatedAt']) &&
+                               isValidHistoricalPeriod(incoming());
+      allow delete: if isVerifiedAdmin() && isValidId(recordId);
+    }
+
+    // Admin-managed Home Page website URLs (readable by signed-in users, writable strictly by verified admin)
+    match /websites/{siteId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isVerifiedAdmin() &&
+                               isValidId(siteId) &&
+                               incoming().keys().hasAll(['name', 'url', 'enabled', 'isDefault', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['name', 'url', 'enabled', 'isDefault', 'updatedAt']) &&
+                               isValidManagedWebsite(incoming());
+      allow delete: if isVerifiedAdmin() && isValidId(siteId);
+    }
+
+    // Admin-managed authorized signal feeds (never stores raw API secrets)
+    match /signalFeeds/{feedId} {
+      allow get, list: if isVerifiedAdmin();
+      allow create, update: if isVerifiedAdmin() &&
+                               isValidId(feedId) &&
+                               incoming().keys().hasAll([
+                                 'name', 'feedUrl', 'accessMode', 'headerRefName', 'enabled', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'name', 'feedUrl', 'accessMode', 'headerRefName', 'enabled', 'updatedAt'
+                               ]) &&
+                               isValidSignalFeed(incoming());
+      allow delete: if isVerifiedAdmin() && isValidId(feedId);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isVerifiedAdmin();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'initialBet', 'maxSteps', 'multiplier', 'resetAmount',
+                         'maxBetLimit', 'stopLossLimit', 'takeProfitLimit', 'virtualBalance',
+                         'startingBalance', 'language', 'darkTheme', 'soundEnabled',
+                         'selectedPlatform', 'currentStep', 'totalBets', 'totalWins',
+                         'totalLosses', 'netProfitLoss', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'initialBet', 'maxSteps', 'multiplier', 'resetAmount',
+                         'maxBetLimit', 'stopLossLimit', 'takeProfitLimit', 'virtualBalance',
+                         'startingBalance', 'language', 'darkTheme', 'soundEnabled',
+                         'selectedPlatform', 'currentStep', 'totalBets', 'totalWins',
+                         'totalLosses', 'netProfitLoss', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserConfig(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserConfig(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'initialBet', 'maxSteps', 'multiplier', 'resetAmount',
+                         'maxBetLimit', 'stopLossLimit', 'takeProfitLimit', 'virtualBalance',
+                         'startingBalance', 'language', 'darkTheme', 'soundEnabled',
+                         'selectedPlatform', 'currentStep', 'totalBets', 'totalWins',
+                         'totalLosses', 'netProfitLoss', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /rounds/{roundDocId} {
+        allow get: if isOwner(userId) && isValidId(roundDocId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(roundDocId) &&
+                         incoming().keys().hasAll([
+                           'roundId', 'signal', 'confidence', 'betAmount', 'resultNumber',
+                           'resultLabel', 'outcome', 'stepNumber', 'balanceAfter',
+                           'profitDelta', 'aiReason', 'mode', 'dataSource', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'roundId', 'signal', 'confidence', 'betAmount', 'resultNumber',
+                           'resultLabel', 'outcome', 'stepNumber', 'balanceAfter',
+                           'profitDelta', 'aiReason', 'mode', 'dataSource', 'createdAt'
+                         ]) &&
+                         isValidSimRound(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(roundDocId);
+      }
+
+      match /chatMessages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(['sender', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['sender', 'text', 'roundContext', 'createdAt']) &&
+                         isValidChatMessage(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+    }
+  }
+}
