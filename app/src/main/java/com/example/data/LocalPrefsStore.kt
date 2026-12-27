@@ -158,32 +158,6 @@ class LocalPrefsStore(private val context: Context) {
         it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] ?: 0L
     }
 
-    // Live period & history synchronization flows
-    val historicalDataSourceFlow: Flow<String> = context.wingoPrefs.data.map {
-        it[Keys.HISTORICAL_DATA_SOURCE]?.takeIf { src -> src == "ADMIN_MANUAL" } ?: "AUTHORIZED_API"
-    }
-    val authorizedApiUrlFlow: Flow<String> = context.wingoPrefs.data.map {
-        it[Keys.AUTHORIZED_API_URL] ?: ""
-    }
-    val historyAutoRefreshEnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map {
-        it[Keys.HISTORY_AUTO_REFRESH_ENABLED] ?: true
-    }
-    val lastKnownLivePeriodIdFlow: Flow<String> = context.wingoPrefs.data.map {
-        it[Keys.LAST_KNOWN_LIVE_PERIOD_ID] ?: ""
-    }
-    val lastKnownEndTimeMsFlow: Flow<Long> = context.wingoPrefs.data.map {
-        it[Keys.LAST_KNOWN_END_TIME_MS] ?: 0L
-    }
-    val lastKnownServerOffsetMsFlow: Flow<Long> = context.wingoPrefs.data.map {
-        it[Keys.LAST_KNOWN_SERVER_OFFSET_MS] ?: 0L
-    }
-    val lastSuccessfulSyncTimeFlow: Flow<String> = context.wingoPrefs.data.map {
-        it[Keys.LAST_SUCCESSFUL_SYNC_TIME] ?: "—"
-    }
-    val lastSuccessfulSyncEpochMsFlow: Flow<Long> = context.wingoPrefs.data.map {
-        it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] ?: 0L
-    }
-
     val managedWebsitesFlow: Flow<List<ManagedWebsiteDoc>> = context.wingoPrefs.data.map { prefs ->
         val raw = prefs[Keys.MANAGED_WEBSITES_JSON]
         if (raw.isNullOrBlank()) defaultManagedWebsites()
@@ -341,36 +315,6 @@ class LocalPrefsStore(private val context: Context) {
             it[Keys.SYSTEM2_ENABLED] = system2Enabled
             it[Keys.ACTIVE_SIGNAL_PRIORITY] = safePriority
             it[Keys.EXTERNAL_DATA_FORMAT] = safeFormat
-        }
-    }
-
-    suspend fun setDataSourceSettings(
-        historicalDataSource: String,
-        authorizedApiUrl: String,
-        historyAutoRefreshEnabled: Boolean
-    ) {
-        val safeSource = if (historicalDataSource == "ADMIN_MANUAL") "ADMIN_MANUAL" else "AUTHORIZED_API"
-        val cleanUrl = authorizedApiUrl.trim().take(300)
-        context.wingoPrefs.edit {
-            it[Keys.HISTORICAL_DATA_SOURCE] = safeSource
-            it[Keys.AUTHORIZED_API_URL] = cleanUrl
-            it[Keys.HISTORY_AUTO_REFRESH_ENABLED] = historyAutoRefreshEnabled
-        }
-    }
-
-    suspend fun saveCachedLivePeriodSnapshot(
-        periodId: String,
-        endTimeMs: Long,
-        serverClockOffsetMs: Long,
-        lastSyncTime: String,
-        lastSyncEpochMs: Long
-    ) {
-        context.wingoPrefs.edit {
-            it[Keys.LAST_KNOWN_LIVE_PERIOD_ID] = periodId.trim().take(40)
-            it[Keys.LAST_KNOWN_END_TIME_MS] = endTimeMs.coerceAtLeast(0L)
-            it[Keys.LAST_KNOWN_SERVER_OFFSET_MS] = serverClockOffsetMs
-            it[Keys.LAST_SUCCESSFUL_SYNC_TIME] = lastSyncTime.take(32)
-            it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] = lastSyncEpochMs.coerceAtLeast(0L)
         }
     }
 
