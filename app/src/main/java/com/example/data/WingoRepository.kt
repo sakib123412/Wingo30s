@@ -401,6 +401,12 @@ class WingoRepository(private val db: FirebaseFirestore) {
             val safeFormat = if (config.externalDataFormat in listOf("AUTO", "JSON_OBJECT", "JSON_ARRAY", "PLAIN_TEXT")) {
                 config.externalDataFormat
             } else "AUTO"
+            val safeHistorySource = if (config.historicalDataSource == "ADMIN_MANUAL") {
+                "ADMIN_MANUAL"
+            } else "AUTHORIZED_API"
+            val cleanAuthorizedUrl = config.authorizedApiUrl.trim().take(300).let {
+                if (it.isEmpty() || it.startsWith("https://", ignoreCase = true)) it else ""
+            }
             val payload = mapOf(
                 "dragonTheme" to safeTheme,
                 "dragonTitle" to config.dragonTitle.trim().take(40).ifBlank { "WINGO AI AUTO BOT" },
@@ -415,6 +421,9 @@ class WingoRepository(private val db: FirebaseFirestore) {
                 "system2Enabled" to config.system2Enabled,
                 "activeSignalPriority" to safePriority,
                 "externalDataFormat" to safeFormat,
+                "historicalDataSource" to safeHistorySource,
+                "authorizedApiUrl" to cleanAuthorizedUrl,
+                "historyAutoRefreshEnabled" to config.historyAutoRefreshEnabled,
                 "aiAssistantEnabled" to config.aiAssistantEnabled,
                 "aiDefaultLang" to if (config.aiDefaultLang == "en") "en" else "bn",
                 "simulationEnabled" to config.simulationEnabled,

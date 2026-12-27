@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,7 @@ class LocalPrefsStore(private val context: Context) {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val VOICE_ENABLED = booleanPreferencesKey("voice_enabled")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val LANGUAGE = stringPreferencesKey("language")
         val IS_REGISTERED = booleanPreferencesKey("is_registered")
         val REGISTERED_NAME = stringPreferencesKey("registered_name")
@@ -34,9 +36,25 @@ class LocalPrefsStore(private val context: Context) {
         val AI_ASSISTANT_ENABLED = booleanPreferencesKey("ai_assistant_enabled")
         val MANAGED_WEBSITES_JSON = stringPreferencesKey("managed_websites_json")
         val NOTICE_BANNER_BN = stringPreferencesKey("notice_banner_bn")
+        // Legacy AI widget keys (kept for backwards compatibility)
         val BOT_WIDGET_X_FRAC = floatPreferencesKey("bot_widget_x_frac")
         val BOT_WIDGET_Y_FRAC = floatPreferencesKey("bot_widget_y_frac")
         val BOT_WIDGET_VISIBLE = booleanPreferencesKey("bot_widget_visible")
+        // Separate floating button 1: SIGNAL BOT
+        val SIGNAL_BOT_X_FRAC = floatPreferencesKey("signal_bot_x_frac")
+        val SIGNAL_BOT_Y_FRAC = floatPreferencesKey("signal_bot_y_frac")
+        val SIGNAL_BOT_VISIBLE = booleanPreferencesKey("signal_bot_visible")
+        val SIGNAL_BOT_EXPANDED = booleanPreferencesKey("signal_bot_expanded")
+        // Separate floating button 2: AUTO BOT
+        val AUTO_BOT_X_FRAC = floatPreferencesKey("auto_bot_x_frac")
+        val AUTO_BOT_Y_FRAC = floatPreferencesKey("auto_bot_y_frac")
+        val AUTO_BOT_VISIBLE = booleanPreferencesKey("auto_bot_visible")
+        val AUTO_BOT_EXPANDED = booleanPreferencesKey("auto_bot_expanded")
+        // Background/restart state persistence
+        val LAST_PROCESSED_PERIOD_ID = stringPreferencesKey("last_processed_period_id")
+        val LAST_SIGNAL_UPDATE_TIME = stringPreferencesKey("last_signal_update_time")
+        val SAVED_BOT_STATUS = stringPreferencesKey("saved_bot_status")
+        // Dual independent signal system settings
         val SYSTEM1_ENABLED = booleanPreferencesKey("system1_enabled")
         val SYSTEM1_OFFSET = intPreferencesKey("system1_offset")
         val SYSTEM2_ENABLED = booleanPreferencesKey("system2_enabled")
@@ -44,11 +62,21 @@ class LocalPrefsStore(private val context: Context) {
         val EXTERNAL_DATA_FORMAT = stringPreferencesKey("external_data_format")
         val LOCAL_SIGNAL_FEEDS_JSON = stringPreferencesKey("local_signal_feeds_json")
         val LOCAL_HISTORICAL_PERIODS_JSON = stringPreferencesKey("local_historical_periods_json")
+        // Authorized live period & history synchronization
+        val HISTORICAL_DATA_SOURCE = stringPreferencesKey("historical_data_source")
+        val AUTHORIZED_API_URL = stringPreferencesKey("authorized_api_url")
+        val HISTORY_AUTO_REFRESH_ENABLED = booleanPreferencesKey("history_auto_refresh_enabled")
+        val LAST_KNOWN_LIVE_PERIOD_ID = stringPreferencesKey("last_known_live_period_id")
+        val LAST_KNOWN_END_TIME_MS = longPreferencesKey("last_known_end_time_ms")
+        val LAST_KNOWN_SERVER_OFFSET_MS = longPreferencesKey("last_known_server_offset_ms")
+        val LAST_SUCCESSFUL_SYNC_TIME = stringPreferencesKey("last_successful_sync_time")
+        val LAST_SUCCESSFUL_SYNC_EPOCH_MS = longPreferencesKey("last_successful_sync_epoch_ms")
     }
 
     val darkThemeFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.DARK_THEME] ?: true }
     val soundEnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.SOUND_ENABLED] ?: true }
     val voiceEnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.VOICE_ENABLED] ?: true }
+    val notificationsEnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.NOTIFICATIONS_ENABLED] ?: true }
     val languageFlow: Flow<String> = context.wingoPrefs.data.map { it[Keys.LANGUAGE] ?: "bn" }
     val isRegisteredFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.IS_REGISTERED] ?: false }
     val registeredNameFlow: Flow<String> = context.wingoPrefs.data.map { it[Keys.REGISTERED_NAME] ?: "" }
@@ -68,6 +96,24 @@ class LocalPrefsStore(private val context: Context) {
     val botWidgetXFracFlow: Flow<Float> = context.wingoPrefs.data.map { it[Keys.BOT_WIDGET_X_FRAC] ?: 0.04f }
     val botWidgetYFracFlow: Flow<Float> = context.wingoPrefs.data.map { it[Keys.BOT_WIDGET_Y_FRAC] ?: 0.62f }
     val botWidgetVisibleFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.BOT_WIDGET_VISIBLE] ?: true }
+
+    // Floating Button 1: SIGNAL BOT
+    val signalBotXFracFlow: Flow<Float> = context.wingoPrefs.data.map { it[Keys.SIGNAL_BOT_X_FRAC] ?: 0.03f }
+    val signalBotYFracFlow: Flow<Float> = context.wingoPrefs.data.map { it[Keys.SIGNAL_BOT_Y_FRAC] ?: 0.14f }
+    val signalBotVisibleFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.SIGNAL_BOT_VISIBLE] ?: true }
+    val signalBotExpandedFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.SIGNAL_BOT_EXPANDED] ?: false }
+
+    // Floating Button 2: AUTO BOT
+    val autoBotXFracFlow: Flow<Float> = context.wingoPrefs.data.map { it[Keys.AUTO_BOT_X_FRAC] ?: 0.56f }
+    val autoBotYFracFlow: Flow<Float> = context.wingoPrefs.data.map { it[Keys.AUTO_BOT_Y_FRAC] ?: 0.28f }
+    val autoBotVisibleFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.AUTO_BOT_VISIBLE] ?: true }
+    val autoBotExpandedFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.AUTO_BOT_EXPANDED] ?: false }
+
+    // Background/restart state
+    val lastProcessedPeriodIdFlow: Flow<String> = context.wingoPrefs.data.map { it[Keys.LAST_PROCESSED_PERIOD_ID] ?: "" }
+    val lastSignalUpdateTimeFlow: Flow<String> = context.wingoPrefs.data.map { it[Keys.LAST_SIGNAL_UPDATE_TIME] ?: "—" }
+    val savedBotStatusFlow: Flow<String> = context.wingoPrefs.data.map { it[Keys.SAVED_BOT_STATUS] ?: "IDLE" }
+
     val system1EnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.SYSTEM1_ENABLED] ?: true }
     val system1OffsetFlow: Flow<Int> = context.wingoPrefs.data.map { (it[Keys.SYSTEM1_OFFSET] ?: 20).coerceIn(1, 200) }
     val system2EnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map { it[Keys.SYSTEM2_ENABLED] ?: false }
@@ -86,6 +132,58 @@ class LocalPrefsStore(private val context: Context) {
         if (raw.isNullOrBlank()) emptyList() else decodeHistoricalPeriods(raw)
     }
 
+    // Live period & history synchronization flows
+    val historicalDataSourceFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.HISTORICAL_DATA_SOURCE]?.takeIf { src -> src == "ADMIN_MANUAL" } ?: "AUTHORIZED_API"
+    }
+    val authorizedApiUrlFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.AUTHORIZED_API_URL] ?: ""
+    }
+    val historyAutoRefreshEnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map {
+        it[Keys.HISTORY_AUTO_REFRESH_ENABLED] ?: true
+    }
+    val lastKnownLivePeriodIdFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.LAST_KNOWN_LIVE_PERIOD_ID] ?: ""
+    }
+    val lastKnownEndTimeMsFlow: Flow<Long> = context.wingoPrefs.data.map {
+        it[Keys.LAST_KNOWN_END_TIME_MS] ?: 0L
+    }
+    val lastKnownServerOffsetMsFlow: Flow<Long> = context.wingoPrefs.data.map {
+        it[Keys.LAST_KNOWN_SERVER_OFFSET_MS] ?: 0L
+    }
+    val lastSuccessfulSyncTimeFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.LAST_SUCCESSFUL_SYNC_TIME] ?: "—"
+    }
+    val lastSuccessfulSyncEpochMsFlow: Flow<Long> = context.wingoPrefs.data.map {
+        it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] ?: 0L
+    }
+
+    // Live period & history synchronization flows
+    val historicalDataSourceFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.HISTORICAL_DATA_SOURCE]?.takeIf { src -> src == "ADMIN_MANUAL" } ?: "AUTHORIZED_API"
+    }
+    val authorizedApiUrlFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.AUTHORIZED_API_URL] ?: ""
+    }
+    val historyAutoRefreshEnabledFlow: Flow<Boolean> = context.wingoPrefs.data.map {
+        it[Keys.HISTORY_AUTO_REFRESH_ENABLED] ?: true
+    }
+    val lastKnownLivePeriodIdFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.LAST_KNOWN_LIVE_PERIOD_ID] ?: ""
+    }
+    val lastKnownEndTimeMsFlow: Flow<Long> = context.wingoPrefs.data.map {
+        it[Keys.LAST_KNOWN_END_TIME_MS] ?: 0L
+    }
+    val lastKnownServerOffsetMsFlow: Flow<Long> = context.wingoPrefs.data.map {
+        it[Keys.LAST_KNOWN_SERVER_OFFSET_MS] ?: 0L
+    }
+    val lastSuccessfulSyncTimeFlow: Flow<String> = context.wingoPrefs.data.map {
+        it[Keys.LAST_SUCCESSFUL_SYNC_TIME] ?: "—"
+    }
+    val lastSuccessfulSyncEpochMsFlow: Flow<Long> = context.wingoPrefs.data.map {
+        it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] ?: 0L
+    }
+
     val managedWebsitesFlow: Flow<List<ManagedWebsiteDoc>> = context.wingoPrefs.data.map { prefs ->
         val raw = prefs[Keys.MANAGED_WEBSITES_JSON]
         if (raw.isNullOrBlank()) defaultManagedWebsites()
@@ -102,6 +200,10 @@ class LocalPrefsStore(private val context: Context) {
 
     suspend fun setVoiceEnabled(enabled: Boolean) {
         context.wingoPrefs.edit { it[Keys.VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        context.wingoPrefs.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
     }
 
     suspend fun setLanguage(language: String) {
@@ -181,6 +283,47 @@ class LocalPrefsStore(private val context: Context) {
         context.wingoPrefs.edit { it[Keys.BOT_WIDGET_VISIBLE] = visible }
     }
 
+    suspend fun setSignalBotPosition(xFrac: Float, yFrac: Float) {
+        context.wingoPrefs.edit {
+            it[Keys.SIGNAL_BOT_X_FRAC] = xFrac.coerceIn(0f, 1f)
+            it[Keys.SIGNAL_BOT_Y_FRAC] = yFrac.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun setSignalBotVisible(visible: Boolean) {
+        context.wingoPrefs.edit { it[Keys.SIGNAL_BOT_VISIBLE] = visible }
+    }
+
+    suspend fun setSignalBotExpanded(expanded: Boolean) {
+        context.wingoPrefs.edit { it[Keys.SIGNAL_BOT_EXPANDED] = expanded }
+    }
+
+    suspend fun setAutoBotPosition(xFrac: Float, yFrac: Float) {
+        context.wingoPrefs.edit {
+            it[Keys.AUTO_BOT_X_FRAC] = xFrac.coerceIn(0f, 1f)
+            it[Keys.AUTO_BOT_Y_FRAC] = yFrac.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun setAutoBotVisible(visible: Boolean) {
+        context.wingoPrefs.edit { it[Keys.AUTO_BOT_VISIBLE] = visible }
+    }
+
+    suspend fun setAutoBotExpanded(expanded: Boolean) {
+        context.wingoPrefs.edit { it[Keys.AUTO_BOT_EXPANDED] = expanded }
+    }
+
+    suspend fun setLastProcessedPeriod(periodId: String, updateTime: String) {
+        context.wingoPrefs.edit {
+            it[Keys.LAST_PROCESSED_PERIOD_ID] = periodId.take(60)
+            it[Keys.LAST_SIGNAL_UPDATE_TIME] = updateTime.take(32)
+        }
+    }
+
+    suspend fun setSavedBotStatus(statusName: String) {
+        context.wingoPrefs.edit { it[Keys.SAVED_BOT_STATUS] = statusName }
+    }
+
     suspend fun setDualSignalSettings(
         system1Enabled: Boolean,
         system1Offset: Int,
@@ -198,6 +341,66 @@ class LocalPrefsStore(private val context: Context) {
             it[Keys.SYSTEM2_ENABLED] = system2Enabled
             it[Keys.ACTIVE_SIGNAL_PRIORITY] = safePriority
             it[Keys.EXTERNAL_DATA_FORMAT] = safeFormat
+        }
+    }
+
+    suspend fun setDataSourceSettings(
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) {
+        val safeSource = if (historicalDataSource == "ADMIN_MANUAL") "ADMIN_MANUAL" else "AUTHORIZED_API"
+        val cleanUrl = authorizedApiUrl.trim().take(300)
+        context.wingoPrefs.edit {
+            it[Keys.HISTORICAL_DATA_SOURCE] = safeSource
+            it[Keys.AUTHORIZED_API_URL] = cleanUrl
+            it[Keys.HISTORY_AUTO_REFRESH_ENABLED] = historyAutoRefreshEnabled
+        }
+    }
+
+    suspend fun saveCachedLivePeriodSnapshot(
+        periodId: String,
+        endTimeMs: Long,
+        serverClockOffsetMs: Long,
+        lastSyncTime: String,
+        lastSyncEpochMs: Long
+    ) {
+        context.wingoPrefs.edit {
+            it[Keys.LAST_KNOWN_LIVE_PERIOD_ID] = periodId.trim().take(40)
+            it[Keys.LAST_KNOWN_END_TIME_MS] = endTimeMs.coerceAtLeast(0L)
+            it[Keys.LAST_KNOWN_SERVER_OFFSET_MS] = serverClockOffsetMs
+            it[Keys.LAST_SUCCESSFUL_SYNC_TIME] = lastSyncTime.take(32)
+            it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] = lastSyncEpochMs.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun setDataSourceSettings(
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) {
+        val safeSource = if (historicalDataSource == "ADMIN_MANUAL") "ADMIN_MANUAL" else "AUTHORIZED_API"
+        val cleanUrl = authorizedApiUrl.trim().take(300)
+        context.wingoPrefs.edit {
+            it[Keys.HISTORICAL_DATA_SOURCE] = safeSource
+            it[Keys.AUTHORIZED_API_URL] = cleanUrl
+            it[Keys.HISTORY_AUTO_REFRESH_ENABLED] = historyAutoRefreshEnabled
+        }
+    }
+
+    suspend fun saveCachedLivePeriodSnapshot(
+        periodId: String,
+        endTimeMs: Long,
+        serverClockOffsetMs: Long,
+        lastSyncTime: String,
+        lastSyncEpochMs: Long
+    ) {
+        context.wingoPrefs.edit {
+            it[Keys.LAST_KNOWN_LIVE_PERIOD_ID] = periodId.trim().take(40)
+            it[Keys.LAST_KNOWN_END_TIME_MS] = endTimeMs.coerceAtLeast(0L)
+            it[Keys.LAST_KNOWN_SERVER_OFFSET_MS] = serverClockOffsetMs
+            it[Keys.LAST_SUCCESSFUL_SYNC_TIME] = lastSyncTime.take(32)
+            it[Keys.LAST_SUCCESSFUL_SYNC_EPOCH_MS] = lastSyncEpochMs.coerceAtLeast(0L)
         }
     }
 

@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -12,6 +15,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -92,7 +98,9 @@ import com.example.ui.components.CustomPanelLogo
 import com.example.ui.components.CyberText
 import com.example.ui.components.DragonPalette
 import com.example.ui.components.DragonPalettes
+import com.example.ui.components.FloatingAutoBot
 import com.example.ui.components.FloatingExternalSignalWidget
+import com.example.ui.components.FloatingSignalBot
 import com.example.ui.components.MovableFloatingAiBot
 import com.example.ui.components.PulsingStatusDot
 import com.example.ui.components.RegisterFirstDragonCard
@@ -154,16 +162,45 @@ fun HomeWebOverlayScreen(
     ) -> Unit,
     onSaveHistoricalPeriod: (periodId: String, resultLabel: String, resultNumber: Long) -> Unit,
     onDeleteHistoricalPeriod: (String) -> Unit,
+    onUpdateDataSourceConfig: (
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) -> Unit = { _, _, _ -> },
+    onManualSyncNow: () -> Unit = {},
     onSetExternalWidgetVisible: (Boolean) -> Unit,
     onPreviewDragonDesign: (themeCode: String, title: String, subtitle: String, logoStyle: String, accentHex: String) -> Unit,
     onSaveBotWidgetPosition: (Float, Float) -> Unit,
     onSetBotWidgetVisible: (Boolean) -> Unit,
+    onSaveSignalBotPosition: (Float, Float) -> Unit,
+    onSetSignalBotVisible: (Boolean) -> Unit,
+    onSetSignalBotExpanded: (Boolean) -> Unit,
+    onSaveAutoBotPosition: (Float, Float) -> Unit,
+    onSetAutoBotVisible: (Boolean) -> Unit,
+    onSetAutoBotExpanded: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val ext = WingoTheme.colors
     val isBn = state.config.language != "en"
     val dragonPalette = DragonPalettes.resolve(state.dragonThemeCode, state.accentColorHex)
+
+    // Gracefully request POST_NOTIFICATIONS on Android 13+ for supported signal alerts
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     val activePlatform = if (state.config.selectedPlatform == "HGNICE") {
         PlatformInfo.HGNICE
     } else {
@@ -172,10 +209,8 @@ fun HomeWebOverlayScreen(
     val targetWebUrl = state.activeWebsiteUrl.trim().takeIf { it.startsWith("https://", ignoreCase = true) }
         ?: activePlatform.url
 
-    // Floating panel state: starts minimized OR expanded — let's start expanded or compact?
-    // Start compact? Actually starting OPEN so user immediately sees "সব সিস্টেম এক স্ক্রিনে" over DKWIN,
-    // and tapping Hide collapses it neatly to a draggable floating bubble!
-    var isPanelExpanded by remember { mutableStateOf(true) }
+    // Start collapsed so BOTH independent floating buttons (SIGNAL BOT & AUTO BOT) are visible immediately on Home Screen
+    var isPanelExpanded by remember { mutableStateOf(false) }
     var adminTriggerCount by remember { mutableIntStateOf(0) }
     var forceShowAdminOverlay by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
@@ -193,6 +228,16 @@ fun HomeWebOverlayScreen(
     var botOffsetX by remember { mutableFloatStateOf(0f) }
     var botOffsetY by remember { mutableFloatStateOf(0f) }
     var botInitialized by remember { mutableStateOf(false) }
+
+    // Independent Floating Button #1: SIGNAL BOT state (saved across restarts)
+    var signalBotOffsetX by remember { mutableFloatStateOf(0f) }
+    var signalBotOffsetY by remember { mutableFloatStateOf(0f) }
+    var signalBotInitialized by remember { mutableStateOf(false) }
+
+    // Independent Floating Button #2: AUTO BOT state (saved across restarts)
+    var autoBotOffsetX by remember { mutableFloatStateOf(0f) }
+    var autoBotOffsetY by remember { mutableFloatStateOf(0f) }
+    var autoBotInitialized by remember { mutableStateOf(false) }
 
     val webView = remember {
         WebView(context).apply {
@@ -273,11 +318,15 @@ fun HomeWebOverlayScreen(
 
         val aiWidgetEstW = with(density) { (if (isAiBotExpanded) 295.dp else 185.dp).toPx() }
         val aiWidgetEstH = with(density) { (if (isAiBotExpanded) 340.dp else 54.dp).toPx() }
+        val signalBotEstW = with(density) { (if (state.signalBotExpanded) 280.dp else 155.dp).toPx() }
+        val signalBotEstH = with(density) { (if (state.signalBotExpanded) 230.dp else 54.dp).toPx() }
+        val autoBotEstW = with(density) { (if (state.autoBotExpanded) 285.dp else 155.dp).toPx() }
+        val autoBotEstH = with(density) { (if (state.autoBotExpanded) 310.dp else 54.dp).toPx() }
 
-        LaunchedEffect(maxWpx, maxHpx) {
+        LaunchedEffect(maxWpx, maxHpx, state.signalBotXFrac, state.signalBotYFrac, state.autoBotXFrac, state.autoBotYFrac) {
             if (!bubbleInitialized && maxWpx > 0f && maxHpx > 0f) {
                 bubbleOffsetX = (maxWpx - bubbleWidthPx - edgePadPx).coerceAtLeast(edgePadPx)
-                bubbleOffsetY = (maxHpx * 0.14f).coerceIn(edgePadPx, (maxHpx - bubbleHeightPx - edgePadPx).coerceAtLeast(edgePadPx))
+                bubbleOffsetY = (maxHpx * 0.80f).coerceIn(edgePadPx, (maxHpx - bubbleHeightPx - edgePadPx).coerceAtLeast(edgePadPx))
                 bubbleInitialized = true
             }
             if (!botInitialized && maxWpx > 0f && maxHpx > 0f) {
@@ -286,6 +335,20 @@ fun HomeWebOverlayScreen(
                 botOffsetY = (state.botWidgetYFrac * (maxHpx - aiWidgetEstH).coerceAtLeast(edgePadPx))
                     .coerceIn(edgePadPx, (maxHpx - aiWidgetEstH - edgePadPx).coerceAtLeast(edgePadPx))
                 botInitialized = true
+            }
+            if (!signalBotInitialized && maxWpx > 0f && maxHpx > 0f) {
+                signalBotOffsetX = (state.signalBotXFrac * (maxWpx - signalBotEstW).coerceAtLeast(edgePadPx))
+                    .coerceIn(edgePadPx, (maxWpx - signalBotEstW - edgePadPx).coerceAtLeast(edgePadPx))
+                signalBotOffsetY = (state.signalBotYFrac * (maxHpx - signalBotEstH).coerceAtLeast(edgePadPx))
+                    .coerceIn(edgePadPx, (maxHpx - signalBotEstH - edgePadPx).coerceAtLeast(edgePadPx))
+                signalBotInitialized = true
+            }
+            if (!autoBotInitialized && maxWpx > 0f && maxHpx > 0f) {
+                autoBotOffsetX = (state.autoBotXFrac * (maxWpx - autoBotEstW).coerceAtLeast(edgePadPx))
+                    .coerceIn(edgePadPx, (maxWpx - autoBotEstW - edgePadPx).coerceAtLeast(edgePadPx))
+                autoBotOffsetY = (state.autoBotYFrac * (maxHpx - autoBotEstH).coerceAtLeast(edgePadPx))
+                    .coerceIn(edgePadPx, (maxHpx - autoBotEstH - edgePadPx).coerceAtLeast(edgePadPx))
+                autoBotInitialized = true
             }
         }
 
@@ -470,6 +533,8 @@ fun HomeWebOverlayScreen(
                         onUpdateDualSignalConfig = onUpdateDualSignalConfig,
                         onSaveHistoricalPeriod = onSaveHistoricalPeriod,
                         onDeleteHistoricalPeriod = onDeleteHistoricalPeriod,
+                        onUpdateDataSourceConfig = onUpdateDataSourceConfig,
+                        onManualSyncNow = onManualSyncNow,
                         onPreviewDragonDesign = onPreviewDragonDesign,
                         adminTriggerCount = adminTriggerCount
                     )
@@ -514,7 +579,91 @@ fun HomeWebOverlayScreen(
             }
         )
 
-        // Layer 4B: System 2 External Signal Floating Widget on Home Screen
+        // Layer 4B: Independent Floating Button #1 — SIGNAL BOT (always visible, draggable, persisted)
+        FloatingSignalBot(
+            state = state,
+            palette = dragonPalette,
+            isExpanded = state.signalBotExpanded,
+            isVisible = state.signalBotVisible,
+            isBn = isBn,
+            onToggleExpand = {
+                val next = !state.signalBotExpanded
+                onSetSignalBotExpanded(next)
+                val targetW = with(density) { (if (next) 280.dp else 155.dp).toPx() }
+                val targetH = with(density) { (if (next) 230.dp else 54.dp).toPx() }
+                signalBotOffsetX = signalBotOffsetX.coerceIn(edgePadPx, (maxWpx - targetW - edgePadPx).coerceAtLeast(edgePadPx))
+                signalBotOffsetY = signalBotOffsetY.coerceIn(edgePadPx, (maxHpx - targetH - edgePadPx).coerceAtLeast(edgePadPx))
+            },
+            onClose = {
+                onSetSignalBotExpanded(false)
+                onSetSignalBotVisible(false)
+            },
+            onReopen = { onSetSignalBotVisible(true) },
+            onRefresh = {
+                if (state.resolvedActiveSystem == "SYSTEM_2") onRefreshExternalNow()
+                else onManualSyncNow()
+            },
+            onDragDelta = { dx, dy ->
+                signalBotOffsetX = (signalBotOffsetX + dx).coerceIn(edgePadPx, (maxWpx - signalBotEstW - edgePadPx).coerceAtLeast(edgePadPx))
+                signalBotOffsetY = (signalBotOffsetY + dy).coerceIn(edgePadPx, (maxHpx - signalBotEstH - edgePadPx).coerceAtLeast(edgePadPx))
+            },
+            onDragEnd = {
+                val denomX = (maxWpx - signalBotEstW).coerceAtLeast(1f)
+                val denomY = (maxHpx - signalBotEstH).coerceAtLeast(1f)
+                onSaveSignalBotPosition((signalBotOffsetX / denomX).coerceIn(0f, 1f), (signalBotOffsetY / denomY).coerceIn(0f, 1f))
+            },
+            modifier = if (state.signalBotVisible) {
+                Modifier.offset { IntOffset(signalBotOffsetX.roundToInt(), signalBotOffsetY.roundToInt()) }
+            } else {
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(bottom = 120.dp)
+            }
+        )
+
+        // Layer 4C: Independent Floating Button #2 — AUTO BOT (always visible, draggable, persisted)
+        FloatingAutoBot(
+            state = state,
+            palette = dragonPalette,
+            isExpanded = state.autoBotExpanded,
+            isVisible = state.autoBotVisible,
+            isBn = isBn,
+            onToggleExpand = {
+                val next = !state.autoBotExpanded
+                onSetAutoBotExpanded(next)
+                val targetW = with(density) { (if (next) 285.dp else 155.dp).toPx() }
+                val targetH = with(density) { (if (next) 310.dp else 54.dp).toPx() }
+                autoBotOffsetX = autoBotOffsetX.coerceIn(edgePadPx, (maxWpx - targetW - edgePadPx).coerceAtLeast(edgePadPx))
+                autoBotOffsetY = autoBotOffsetY.coerceIn(edgePadPx, (maxHpx - targetH - edgePadPx).coerceAtLeast(edgePadPx))
+            },
+            onClose = {
+                onSetAutoBotExpanded(false)
+                onSetAutoBotVisible(false)
+            },
+            onReopen = { onSetAutoBotVisible(true) },
+            onStartBot = onStartAutoBet,
+            onPauseBot = onPauseAutoBet,
+            onResumeBot = onResumeAutoBet,
+            onStopBot = onStopAutoBet,
+            onDragDelta = { dx, dy ->
+                autoBotOffsetX = (autoBotOffsetX + dx).coerceIn(edgePadPx, (maxWpx - autoBotEstW - edgePadPx).coerceAtLeast(edgePadPx))
+                autoBotOffsetY = (autoBotOffsetY + dy).coerceIn(edgePadPx, (maxHpx - autoBotEstH - edgePadPx).coerceAtLeast(edgePadPx))
+            },
+            onDragEnd = {
+                val denomX = (maxWpx - autoBotEstW).coerceAtLeast(1f)
+                val denomY = (maxHpx - autoBotEstH).coerceAtLeast(1f)
+                onSaveAutoBotPosition((autoBotOffsetX / denomX).coerceIn(0f, 1f), (autoBotOffsetY / denomY).coerceIn(0f, 1f))
+            },
+            modifier = if (state.autoBotVisible) {
+                Modifier.offset { IntOffset(autoBotOffsetX.roundToInt(), autoBotOffsetY.roundToInt()) }
+            } else {
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(bottom = 48.dp)
+            }
+        )
+
+        // Layer 4D: System 2 External Signal Floating Widget on Home Screen
         FloatingExternalSignalWidget(
             state = state,
             palette = dragonPalette,
@@ -619,8 +768,9 @@ private fun FloatingMiniBubble(
                         color = if (!state.isRegistered) palette.fireAccent else sigColor
                     )
                 }
+                val remLabel = state.actualRemainingSeconds?.let { "${it}s" } ?: "—"
                 Text(
-                    text = if (isBn) "খুলুন • ${state.secondsRemaining}s" else "OPEN • ${state.secondsRemaining}s",
+                    text = if (isBn) "খুলুন • $remLabel" else "OPEN • $remLabel",
                     fontFamily = if (isBn) BengaliFontFamily else MonoFontFamily,
                     fontSize = 10.sp,
                     color = Color.White.copy(alpha = 0.85f),

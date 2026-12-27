@@ -267,11 +267,11 @@ fun DashboardScreen(
                             border = BorderStroke(1.dp, ext.neonPurple.copy(alpha = 0.55f))
                         ) {
                             Text(
-                                text = "00:${state.secondsRemaining.toString().padStart(2, '0')}",
+                                text = state.actualRemainingSeconds?.let { "00:${it.toString().padStart(2, '0')}" } ?: "--:--",
                                 fontFamily = MonoFontFamily,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ext.neonBlue,
+                                color = if (state.actualRemainingSeconds != null) ext.neonBlue else ext.neonAmber,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -310,18 +310,18 @@ fun DashboardScreen(
                             )
                         }
                         Text(
-                            text = state.currentRoundId,
+                            text = state.livePeriodId.ifBlank { state.currentRoundId.ifBlank { "DATA ERR" } },
                             fontFamily = MonoFontFamily,
                             fontSize = 11.sp,
-                            color = ext.subtleText
+                            color = if (state.livePeriodId.isNotBlank()) ext.subtleText else ext.neonAmber
                         )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
                     LinearProgressIndicator(
-                        progress = { (state.secondsRemaining / 30f).coerceIn(0f, 1f) },
-                        color = ext.neonBlue,
+                        progress = { ((state.actualRemainingSeconds ?: 0) / 30f).coerceIn(0f, 1f) },
+                        color = if (state.actualRemainingSeconds != null) ext.neonBlue else ext.neonAmber,
                         trackColor = MaterialTheme.colorScheme.outlineVariant,
                         modifier = Modifier
                             .fillMaxWidth()

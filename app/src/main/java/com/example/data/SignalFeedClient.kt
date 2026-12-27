@@ -120,7 +120,7 @@ object SignalFeedClient {
         }
     }
 
-    private fun parseBody(
+    internal fun parseBody(
         body: String,
         sourceName: String,
         formatPreference: String

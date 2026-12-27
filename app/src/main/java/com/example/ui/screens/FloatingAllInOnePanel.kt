@@ -136,6 +136,12 @@ fun FloatingAllInOnePanel(
     ) -> Unit,
     onSaveHistoricalPeriod: (periodId: String, resultLabel: String, resultNumber: Long) -> Unit,
     onDeleteHistoricalPeriod: (String) -> Unit,
+    onUpdateDataSourceConfig: (
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) -> Unit = { _, _, _ -> },
+    onManualSyncNow: () -> Unit = {},
     onPreviewDragonDesign: (themeCode: String, title: String, subtitle: String, logoStyle: String, accentHex: String) -> Unit,
     adminTriggerCount: Int = 0,
     modifier: Modifier = Modifier
@@ -201,11 +207,11 @@ fun FloatingAllInOnePanel(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "00:${state.secondsRemaining.toString().padStart(2, '0')}",
+                                text = state.actualRemainingSeconds?.let { "00:${it.toString().padStart(2, '0')}" } ?: "--:--",
                                 fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = palette.primaryGlow
+                                color = if (state.actualRemainingSeconds != null) palette.primaryGlow else ext.neonAmber
                             )
                         }
                         Text(
@@ -425,6 +431,8 @@ fun FloatingAllInOnePanel(
                             onUpdateDualSignalConfig = onUpdateDualSignalConfig,
                             onSaveHistoricalPeriod = onSaveHistoricalPeriod,
                             onDeleteHistoricalPeriod = onDeleteHistoricalPeriod,
+                            onUpdateDataSourceConfig = onUpdateDataSourceConfig,
+                            onManualSyncNow = onManualSyncNow,
                             onPreviewDragonDesign = onPreviewDragonDesign
                         )
                         OverlayTab.SETTINGS -> SettingsScreen(

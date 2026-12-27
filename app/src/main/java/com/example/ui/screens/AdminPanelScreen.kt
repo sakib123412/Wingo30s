@@ -96,6 +96,12 @@ fun AdminPanelScreen(
     ) -> Unit,
     onSaveHistoricalPeriod: (periodId: String, resultLabel: String, resultNumber: Long) -> Unit,
     onDeleteHistoricalPeriod: (String) -> Unit,
+    onUpdateDataSourceConfig: (
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) -> Unit = { _, _, _ -> },
+    onManualSyncNow: () -> Unit = {},
     onPreviewDragonDesign: (themeCode: String, title: String, subtitle: String, logoStyle: String, accentHex: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -239,7 +245,9 @@ fun AdminPanelScreen(
                 onSaveSignalFeed = onSaveSignalFeed,
                 onDeleteSignalFeed = onDeleteSignalFeed,
                 onPreviewSignalFeed = onPreviewSignalFeed,
-                onRefreshExternalNow = onRefreshExternalNow
+                onRefreshExternalNow = onRefreshExternalNow,
+                onUpdateDataSourceConfig = onUpdateDataSourceConfig,
+                onManualSyncNow = onManualSyncNow
             )
         }
 
@@ -621,6 +629,9 @@ fun AdminPanelScreen(
                                 system2Enabled = state.system2Enabled,
                                 activeSignalPriority = state.activeSignalPriority,
                                 externalDataFormat = state.externalDataFormat,
+                                historicalDataSource = state.historicalDataSource,
+                                authorizedApiUrl = state.authorizedApiUrl,
+                                historyAutoRefreshEnabled = state.historyAutoRefreshEnabled,
                                 aiAssistantEnabled = aiAssistantEnabled,
                                 aiDefaultLang = state.config.language,
                                 simulationEnabled = simulationEnabled,

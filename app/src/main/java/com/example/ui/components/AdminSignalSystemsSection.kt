@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.SignalFeedDoc
 import com.example.domain.HistorySignalStatus
+import com.example.domain.MarketSyncStatus
 import com.example.ui.WingoUiState
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.WingoTheme
@@ -73,6 +74,12 @@ fun AdminSignalSystemsSection(
     onDeleteSignalFeed: (String) -> Unit,
     onPreviewSignalFeed: (SignalFeedDoc) -> Unit,
     onRefreshExternalNow: () -> Unit,
+    onUpdateDataSourceConfig: (
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) -> Unit = { _, _, _ -> },
+    onManualSyncNow: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = WingoTheme.colors
@@ -80,6 +87,7 @@ fun AdminSignalSystemsSection(
     var periodIdInput by remember { mutableStateOf("") }
     var periodResultLabel by remember { mutableStateOf("BIG") }
     var periodDigitInput by remember { mutableStateOf("7") }
+    var authorizedApiUrlInput by remember { mutableStateOf(state.authorizedApiUrl) }
 
     // External feed add/edit state
     var editingFeedId by remember { mutableStateOf("") }
@@ -90,6 +98,11 @@ fun AdminSignalSystemsSection(
 
     LaunchedEffect(state.system1Offset) {
         offsetInput = state.system1Offset.toString()
+    }
+    LaunchedEffect(state.authorizedApiUrl) {
+        if (state.authorizedApiUrl.isNotBlank() && authorizedApiUrlInput.isBlank()) {
+            authorizedApiUrlInput = state.authorizedApiUrl
+        }
     }
 
     val activeColor = when (state.resolvedActiveSystem) {
@@ -208,7 +221,7 @@ fun AdminSignalSystemsSection(
                             color = if (state.system1Enabled) ext.neonBlue else ext.subtleText
                         )
                         Text(
-                            text = "${state.system1Offset} PERIOD HISTORY SIGNAL",
+                            text = "PREVIOUS ${state.system1Offset} PERIOD SIGNAL",
                             fontFamily = MonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -281,7 +294,16 @@ fun AdminSignalSystemsSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    InfoRow("Current Period", state.currentRoundId, Color.White)
+                    InfoRow(
+                        "Current Period",
+                        state.livePeriodId.ifBlank { state.currentRoundId.ifBlank { "DATA ERR / UNSYNCED" } },
+                        if (state.livePeriodId.isNotBlank()) Color.White else ext.neonAmber
+                    )
+                    InfoRow(
+                        "Remaining Time",
+                        state.actualRemainingSeconds?.let { "${it}s" } ?: "—",
+                        if (state.actualRemainingSeconds != null) ext.neonGreen else ext.neonAmber
+                    )
                     InfoRow("Ordered Records", "${s1.availableCount} / ${s1.offset} needed", ext.neonBlue)
                     InfoRow("Source Period (${s1.offset} back)", s1.sourcePeriodId ?: "WAITING", ext.neonPurple)
                     InfoRow(
@@ -301,6 +323,144 @@ fun AdminSignalSystemsSection(
                         fontSize = 10.sp,
                         color = ext.subtleText
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // DATA SOURCE SETTINGS (Authorized Live API & Historical Recovery)
+            val syncColor = when (state.marketSyncStatus) {
+                MarketSyncStatus.CONNECTED -> ext.neonGreen
+                MarketSyncStatus.CONNECTING, MarketSyncStatus.RECONNECTING -> ext.neonBlue
+                MarketSyncStatus.DATA_CONNECTION_ERROR, MarketSyncStatus.STALE -> ext.neonRed
+                MarketSyncStatus.NOT_CONFIGURED -> ext.neonAmber
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x66060D21),
+                border = BorderStroke(1.dp, syncColor.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "DATA SOURCE SETTINGS",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = syncColor
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("AUTHORIZED_API" to "AUTHORIZED API", "ADMIN_MANUAL" to "ADMIN MANUAL").forEach { (code, label) ->
+                            val selected = state.historicalDataSource == code
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateDataSourceConfig(
+                                        code,
+                                        authorizedApiUrlInput.trim(),
+                                        state.historyAutoRefreshEnabled
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (selected) ext.neonBlue else ext.glassBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_source_$code")
+                            ) {
+                                Text(
+                                    label,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) ext.neonBlue else ext.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.historicalDataSource == "AUTHORIZED_API") {
+                        OutlinedTextField(
+                            value = authorizedApiUrlInput,
+                            onValueChange = { if (it.length <= 300) authorizedApiUrlInput = it },
+                            label = { Text("Authorized Live Period API (https://)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_authorized_api_url_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    onUpdateDataSourceConfig(
+                                        "AUTHORIZED_API",
+                                        authorizedApiUrlInput.trim(),
+                                        state.historyAutoRefreshEnabled
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ext.neonBlue, contentColor = Color(0xFF04060D)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_save_api_url_button")
+                            ) {
+                                Text(if (isBn) "URL সেভ ও সিঙ্ক" else "Save URL & Sync", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onManualSyncNow,
+                                border = BorderStroke(1.dp, syncColor),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("admin_manual_sync_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Manual Refresh", tint = syncColor, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isBn) "রিফ্রেশ" else "Refresh", fontSize = 11.sp, color = syncColor, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBn) "অটোমেটিক রিফ্রেশ" else "Automatic Refresh",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = Color.White
+                        )
+                        Switch(
+                            checked = state.historyAutoRefreshEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateDataSourceConfig(
+                                    state.historicalDataSource,
+                                    authorizedApiUrlInput.trim(),
+                                    enabled
+                                )
+                            },
+                            modifier = Modifier.testTag("admin_history_auto_refresh_toggle")
+                        )
+                    }
+
+                    InfoRow("Connection Status", state.marketSyncStatus.name, syncColor)
+                    InfoRow("Last Successful Update", state.lastSuccessfulSyncTime, ext.neonBlue)
+                    InfoRow("Total Historical Records", "${state.historicalPeriods.size}", ext.neonGreen)
+                    InfoRow(
+                        "Missing Records Count",
+                        "${state.missingRecordsCount}",
+                        if (state.missingRecordsCount == 0) ext.neonGreen else ext.neonAmber
+                    )
+                    if (state.missedPeriodsCount > 0) {
+                        InfoRow("Missed Periods Detected", "${state.missedPeriodsCount}", ext.neonAmber)
+                    }
+                    InfoRow("Synchronization Status", state.syncStatusMessage.take(36), syncColor)
                 }
             }
 
@@ -455,7 +615,7 @@ fun AdminSignalSystemsSection(
                             color = if (state.system2Enabled) ext.neonGreen else ext.subtleText
                         )
                         Text(
-                            text = "EXTERNAL SIGNAL SOURCE",
+                            text = "EXTERNAL SIGNAL LINK",
                             fontFamily = MonoFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -664,7 +824,7 @@ fun AdminSignalSystemsSection(
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (editingFeedId.isNotBlank()) "Update Feed" else if (isBn) "ফিড সেভ করুন" else "Save Feed",
+                        text = if (editingFeedId.isNotBlank()) "Update URL" else if (isBn) "URL যোগ করুন" else "Add URL",
                         fontWeight = FontWeight.Bold
                     )
                 }

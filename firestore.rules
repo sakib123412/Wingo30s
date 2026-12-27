@@ -97,6 +97,9 @@ service cloud.firestore {
              (!('system2Enabled' in data) || data.system2Enabled is bool) &&
              (!('activeSignalPriority' in data) || (data.activeSignalPriority is string && data.activeSignalPriority in ['SYSTEM_1', 'SYSTEM_2'])) &&
              (!('externalDataFormat' in data) || (data.externalDataFormat is string && data.externalDataFormat in ['AUTO', 'JSON_OBJECT', 'JSON_ARRAY', 'PLAIN_TEXT'])) &&
+             (!('historicalDataSource' in data) || (data.historicalDataSource is string && data.historicalDataSource in ['AUTHORIZED_API', 'ADMIN_MANUAL'])) &&
+             (!('authorizedApiUrl' in data) || (data.authorizedApiUrl is string && data.authorizedApiUrl.size() <= 300)) &&
+             (!('historyAutoRefreshEnabled' in data) || data.historyAutoRefreshEnabled is bool) &&
              (!('aiAssistantEnabled' in data) || data.aiAssistantEnabled is bool) &&
              data.aiDefaultLang is string && data.aiDefaultLang in ['bn', 'en'] &&
              data.simulationEnabled is bool &&
@@ -145,6 +148,7 @@ service cloud.firestore {
                                  'accentColorHex', 'defaultPlatform', 'activeWebsiteUrl',
                                  'signalSourceMode', 'system1Enabled', 'system1Offset',
                                  'system2Enabled', 'activeSignalPriority', 'externalDataFormat',
+                                 'historicalDataSource', 'authorizedApiUrl', 'historyAutoRefreshEnabled',
                                  'aiAssistantEnabled', 'aiDefaultLang',
                                  'simulationEnabled', 'noticeBannerBn', 'updatedAt'
                                ]) &&

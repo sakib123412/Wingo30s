@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AdminConfigDoc
 import com.example.data.AiSignalRepository
 import com.example.data.AuthorizedFeedSignal
+import com.example.data.AuthorizedMarketFetchResult
+import com.example.data.AuthorizedPeriodDataClient
 import com.example.data.ChatMessageDoc
 import com.example.data.ExternalFeedFetchResult
 import com.example.data.HistoricalPeriodDoc
@@ -15,6 +17,7 @@ import com.example.data.ManagedWebsiteDoc
 import com.example.data.PlatformInfo
 import com.example.data.SignalFeedClient
 import com.example.data.SignalFeedDoc
+import com.example.data.SignalNotificationHelper
 import com.example.data.SimRound
 import com.example.data.SoundFeedback
 import com.example.data.UserConfig
@@ -23,9 +26,13 @@ import com.example.data.WingoRepository
 import com.example.domain.BotStatus
 import com.example.domain.HistoricalSignalLog
 import com.example.domain.HistorySignalStatus
+import com.example.domain.LiveMarketPeriodSyncEngine
+import com.example.domain.LivePeriodSnapshot
+import com.example.domain.MarketSyncStatus
 import com.example.domain.PeriodHistorySignalEngine
 import com.example.domain.PeriodHistorySignalResult
 import com.example.domain.SignalPrediction
+import com.example.domain.SignalSourceResolver
 import com.example.domain.SimulationEngine
 import com.example.domain.StepPlanItem
 import com.google.firebase.ai.type.content
@@ -45,6 +52,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val TAG = "WingoViewModel"
 private const val ROUND_DURATION_SEC = 30
@@ -55,10 +65,19 @@ data class WingoUiState(
     val rounds: List<SimRound> = emptyList(),
     val chatMessages: List<ChatMessageDoc> = emptyList(),
     val stepSequence: List<StepPlanItem> = SimulationEngine.buildStepSequence(UserConfig()),
-    val currentRoundId: String = SimulationEngine.generateRoundId(1L),
-    val secondsRemaining: Int = ROUND_DURATION_SEC,
+    val currentRoundId: String = "",
+    val secondsRemaining: Int = 0,
     val botStatus: BotStatus = BotStatus.IDLE,
-    val prediction: SignalPrediction = SimulationEngine.computeLocalStatisticalSignal(emptyList()),
+    val prediction: SignalPrediction = SignalPrediction(
+        signal = "WAIT",
+        confidence = 0,
+        reasonBn = "সিগন্যাল যাচাই চলছে...",
+        reasonEn = "Verifying active signal source...",
+        isGeminiBacked = false,
+        originSystem = "SYSTEM_1",
+        originLabel = "INITIALIZING",
+        isSignalAvailable = false
+    ),
     val statusTickerBn: String = "নতুন রাউন্ড বিশ্লেষণ চলছে।",
     val statusTickerEn: String = "Analyzing next simulated round...",
     val isAiAnalyzingSignal: Boolean = false,
@@ -79,10 +98,25 @@ data class WingoUiState(
     val signalSourceLabel: String = "LOCAL SIM",
     val aiAssistantEnabled: Boolean = true,
     val voiceEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = true,
     val isAiSpeaking: Boolean = false,
+    // Legacy floating AI widget
     val botWidgetXFrac: Float = 0.04f,
     val botWidgetYFrac: Float = 0.62f,
     val botWidgetVisible: Boolean = true,
+    // Separate floating button 1: SIGNAL BOT
+    val signalBotXFrac: Float = 0.03f,
+    val signalBotYFrac: Float = 0.14f,
+    val signalBotVisible: Boolean = true,
+    val signalBotExpanded: Boolean = false,
+    // Separate floating button 2: AUTO BOT
+    val autoBotXFrac: Float = 0.56f,
+    val autoBotYFrac: Float = 0.28f,
+    val autoBotVisible: Boolean = true,
+    val autoBotExpanded: Boolean = false,
+    // Background tracking & duplicate prevention
+    val lastProcessedPeriodId: String = "",
+    val lastSignalUpdateTime: String = "—",
     val adminConfig: AdminConfigDoc = AdminConfigDoc(),
     val managedWebsites: List<ManagedWebsiteDoc> = LocalPrefsStore.defaultManagedWebsites(),
     val signalFeeds: List<SignalFeedDoc> = emptyList(),
@@ -102,7 +136,19 @@ data class WingoUiState(
     val externalIncomingSignal: AuthorizedFeedSignal? = null,
     val externalSignalHistory: List<AuthorizedFeedSignal> = emptyList(),
     val externalPreviewMessage: String? = null,
-    val externalWidgetVisible: Boolean = true
+    val externalWidgetVisible: Boolean = true,
+    // Authorized live market period sync & historical recovery
+    val historicalDataSource: String = "AUTHORIZED_API",
+    val authorizedApiUrl: String = "",
+    val historyAutoRefreshEnabled: Boolean = true,
+    val marketSyncStatus: MarketSyncStatus = MarketSyncStatus.NOT_CONFIGURED,
+    val livePeriodId: String = "",
+    val actualRemainingSeconds: Int? = null,
+    val lastSuccessfulSyncTime: String = "—",
+    val missingRecordsCount: Int = 20,
+    val missedPeriodsCount: Int = 0,
+    val syncStatusMessage: String = "Configure an authorized HTTPS Wingo 30S API URL in Admin Panel.",
+    val liveSnapshot: LivePeriodSnapshot? = null
 )
 
 class WingoViewModel(
@@ -113,13 +159,19 @@ class WingoViewModel(
     private val aiRepository: AiSignalRepository,
     private val prefsStore: LocalPrefsStore,
     private val soundFeedback: SoundFeedback,
-    private val voiceAnnouncer: VoiceAnnouncer
+    private val voiceAnnouncer: VoiceAnnouncer,
+    private val notificationHelper: SignalNotificationHelper? = null
 ) : ViewModel() {
 
     private val isCloudMode: Boolean get() = !userId.isNullOrBlank()
     private val _localState = MutableStateFlow(WingoUiState())
-    private var timerJob: Job? = null
+    private var marketSyncJob: Job? = null
+    private var reconnectAttempt: Int = 0
+    private var lastMarketPollMs: Long = 0L
+    private var isPollingMarket: Boolean = false
+    private var lastAnnouncedLivePeriodId: String = ""
     private var autoTickLock = false
+    private var lastNotifiedPeriodKey = ""
     private var latestConfig: UserConfig = UserConfig(userId = userId ?: "local")
     private var latestRounds: List<SimRound> = emptyList()
     private var latestChat: List<ChatMessageDoc> = emptyList()
@@ -256,7 +308,6 @@ class WingoViewModel(
         latestRounds = rounds
         latestChat = chat
         val seq = SimulationEngine.buildStepSequence(resolvedConfig)
-        val roundId = SimulationEngine.generateRoundId(resolvedConfig.totalBets + 1L)
         val cloudGlobal = bundle.globalConfig
         val activeSites = if (bundle.cloudWebsites.isNotEmpty()) bundle.cloudWebsites else local.managedWebsites
         val activeFeeds = if (bundle.signalFeeds.isNotEmpty()) bundle.signalFeeds else local.signalFeeds
@@ -264,17 +315,34 @@ class WingoViewModel(
         val s1On = cloudGlobal?.system1Enabled ?: local.system1Enabled
         val s1Offset = (cloudGlobal?.system1Offset?.toInt() ?: local.system1Offset).coerceIn(1, 200)
         val s2On = cloudGlobal?.system2Enabled ?: local.system2Enabled
-        val priority = cloudGlobal?.activeSignalPriority?.takeIf { it == "SYSTEM_2" } ?: local.activeSignalPriority
+        val priority = cloudGlobal?.activeSignalPriority?.takeIf {
+            it == "SYSTEM_1" || it == "SYSTEM_2"
+        } ?: local.activeSignalPriority
         val extFmt = cloudGlobal?.externalDataFormat?.takeIf {
             it in listOf("AUTO", "JSON_OBJECT", "JSON_ARRAY", "PLAIN_TEXT")
         } ?: local.externalDataFormat
+        val histSource = cloudGlobal?.historicalDataSource?.takeIf {
+            it == "AUTHORIZED_API" || it == "ADMIN_MANUAL"
+        } ?: local.historicalDataSource
+        val authApiUrl = cloudGlobal?.authorizedApiUrl?.takeIf { it.isNotBlank() } ?: local.authorizedApiUrl
+        val histAutoRefresh = cloudGlobal?.historyAutoRefreshEnabled ?: local.historyAutoRefreshEnabled
         val activeSystem = resolveActiveSystem(s1On, s2On, priority)
-        val orderedHistory = PeriodHistorySignalEngine.buildOrderedRecords(activePeriods, rounds)
+        val effectivePeriodId = if (histSource == "AUTHORIZED_API") {
+            local.livePeriodId.trim()
+        } else {
+            local.livePeriodId.ifBlank { SimulationEngine.generateRoundId(resolvedConfig.totalBets + 1L) }
+        }
+        val verifiedHistory = LiveMarketPeriodSyncEngine.mergeAndVerifyHistory(
+            existing = activePeriods,
+            incoming = emptyList(),
+            requiredOffset = s1Offset
+        )
+        val orderedRecords = PeriodHistorySignalEngine.buildOrderedRecords(verifiedHistory.mergedRecords, emptyList())
         val s1Eval = PeriodHistorySignalEngine.evaluate(
             enabled = s1On,
             offsetRaw = s1Offset,
-            currentPeriodId = roundId,
-            orderedCompletedHistoryNewestFirst = orderedHistory
+            currentPeriodId = effectivePeriodId.ifBlank { "UNSYNCED" },
+            orderedCompletedHistoryNewestFirst = orderedRecords
         )
         val effectivePrediction = buildEffectivePrediction(
             activeSystem = activeSystem,
@@ -282,15 +350,18 @@ class WingoViewModel(
             extSignal = local.externalIncomingSignal,
             extStatus = local.externalConnectionStatus,
             extError = local.externalLastError,
-            roundId = roundId,
-            fallbackGemini = local.prediction
+            roundId = effectivePeriodId,
+            histSource = histSource,
+            marketSyncStatus = local.marketSyncStatus,
+            syncStatusMessage = local.syncStatusMessage
         )
         local.copy(
             config = resolvedConfig,
             rounds = rounds,
             chatMessages = chat,
             stepSequence = seq,
-            currentRoundId = roundId,
+            currentRoundId = effectivePeriodId,
+            secondsRemaining = local.actualRemainingSeconds ?: 0,
             adminConfig = cloudGlobal ?: local.adminConfig,
             dragonThemeCode = cloudGlobal?.dragonTheme?.takeIf { it.isNotBlank() } ?: local.dragonThemeCode,
             dragonTitle = cloudGlobal?.dragonTitle?.takeIf { it.isNotBlank() } ?: local.dragonTitle,
@@ -309,12 +380,20 @@ class WingoViewModel(
             system2Enabled = s2On,
             activeSignalPriority = priority,
             externalDataFormat = extFmt,
+            historicalDataSource = histSource,
+            authorizedApiUrl = authApiUrl,
+            historyAutoRefreshEnabled = histAutoRefresh,
             resolvedActiveSystem = activeSystem,
-            historicalPeriods = activePeriods,
+            historicalPeriods = verifiedHistory.mergedRecords,
+            missingRecordsCount = verifiedHistory.totalMissingCount,
             system1Result = s1Eval,
             prediction = effectivePrediction,
             signalSourceLabel = when (activeSystem) {
-                "SYSTEM_1" -> "SYS-1 (${s1Offset}P HIST)"
+                "SYSTEM_1" -> if (histSource == "AUTHORIZED_API" && local.marketSyncStatus != MarketSyncStatus.CONNECTED) {
+                    "DATA ERR"
+                } else {
+                    "SYS-1 (${s1Offset}P HIST)"
+                }
                 "SYSTEM_2" -> if (local.externalConnectionStatus == "CONNECTED") "SYS-2 (EXT LIVE)" else "SYS-2 (EXT ${local.externalConnectionStatus})"
                 else -> "SIGNALS OFF"
             }
@@ -329,12 +408,11 @@ class WingoViewModel(
         val cloudHistoricalPeriods: List<HistoricalPeriodDoc>
     )
 
-    private fun resolveActiveSystem(s1: Boolean, s2: Boolean, priority: String): String = when {
-        s1 && !s2 -> "SYSTEM_1"
-        !s1 && s2 -> "SYSTEM_2"
-        !s1 && !s2 -> "NONE"
-        else -> if (priority == "SYSTEM_2") "SYSTEM_2" else "SYSTEM_1"
-    }
+    private fun resolveActiveSystem(s1: Boolean, s2: Boolean, priority: String): String =
+        SignalSourceResolver.resolveActiveSystem(s1, s2, priority)
+
+    private fun currentTimeString(): String =
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 
     private fun buildEffectivePrediction(
         activeSystem: String,
@@ -343,10 +421,30 @@ class WingoViewModel(
         extStatus: String,
         extError: String?,
         roundId: String,
-        fallbackGemini: SignalPrediction
+        histSource: String,
+        marketSyncStatus: MarketSyncStatus,
+        syncStatusMessage: String
     ): SignalPrediction = when (activeSystem) {
         "SYSTEM_1" -> {
-            if (s1Eval.status == HistorySignalStatus.READY && s1Eval.generatedSignal != null) {
+            if (histSource == "AUTHORIZED_API" && marketSyncStatus != MarketSyncStatus.CONNECTED) {
+                val errTitle = if (marketSyncStatus == MarketSyncStatus.NOT_CONFIGURED) {
+                    "NOT CONFIGURED"
+                } else {
+                    "DATA CONNECTION ERROR"
+                }
+                SignalPrediction(
+                    signal = "WAIT",
+                    confidence = 0,
+                    reasonBn = "$errTitle: $syncStatusMessage",
+                    reasonEn = "$errTitle: $syncStatusMessage",
+                    isGeminiBacked = false,
+                    originSystem = "SYSTEM_1",
+                    originLabel = "SYSTEM 1 • $errTitle",
+                    periodId = roundId,
+                    sourcePeriodId = null,
+                    isSignalAvailable = false
+                )
+            } else if (s1Eval.status == HistorySignalStatus.READY && s1Eval.generatedSignal != null) {
                 SignalPrediction(
                     signal = s1Eval.generatedSignal,
                     confidence = 100,
@@ -405,29 +503,25 @@ class WingoViewModel(
             }
         }
         else -> {
-            if (fallbackGemini.isGeminiBacked) {
-                fallbackGemini
-            } else {
-                SignalPrediction(
-                    signal = "OFF",
-                    confidence = 0,
-                    reasonBn = "সিস্টেম ১ এবং সিস্টেম ২ উভয়ই বন্ধ। সিগন্যাল জেনারেশন বন্ধ আছে।",
-                    reasonEn = "Both System 1 and System 2 are OFF. Signal generation is stopped.",
-                    isGeminiBacked = false,
-                    originSystem = "NONE",
-                    originLabel = "SIGNALS STOPPED",
-                    periodId = roundId,
-                    sourcePeriodId = null,
-                    isSignalAvailable = false
-                )
-            }
+            SignalPrediction(
+                signal = "OFF",
+                confidence = 0,
+                reasonBn = "সিস্টেম ১ এবং সিস্টেম ২ উভয়ই বন্ধ। সিগন্যাল জেনারেশন বন্ধ আছে।",
+                reasonEn = "Both System 1 and System 2 are OFF. Signal generation is stopped.",
+                isGeminiBacked = false,
+                originSystem = "NONE",
+                originLabel = "SIGNALS STOPPED",
+                periodId = roundId,
+                sourcePeriodId = null,
+                isSignalAvailable = false
+            )
         }
     }
 
     init {
         observeLocalDragonAndRegistration()
         bootstrapUserDocument()
-        startRoundCountdownTimer()
+        startMarketSyncLoop()
     }
 
     private fun observeLocalDragonAndRegistration() {
@@ -567,6 +661,105 @@ class WingoViewModel(
                 _localState.update { it.copy(historicalPeriods = periods) }
             }
         }
+        viewModelScope.launch {
+            prefsStore.notificationsEnabledFlow.collect { enabled ->
+                _localState.update { it.copy(notificationsEnabled = enabled) }
+            }
+        }
+        // Independent SIGNAL BOT floating button persistence
+        viewModelScope.launch {
+            prefsStore.signalBotXFracFlow.collect { x ->
+                _localState.update { it.copy(signalBotXFrac = x) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.signalBotYFracFlow.collect { y ->
+                _localState.update { it.copy(signalBotYFrac = y) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.signalBotVisibleFlow.collect { visible ->
+                _localState.update { it.copy(signalBotVisible = visible) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.signalBotExpandedFlow.collect { expanded ->
+                _localState.update { it.copy(signalBotExpanded = expanded) }
+            }
+        }
+        // Independent AUTO BOT floating button persistence
+        viewModelScope.launch {
+            prefsStore.autoBotXFracFlow.collect { x ->
+                _localState.update { it.copy(autoBotXFrac = x) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.autoBotYFracFlow.collect { y ->
+                _localState.update { it.copy(autoBotYFrac = y) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.autoBotVisibleFlow.collect { visible ->
+                _localState.update { it.copy(autoBotVisible = visible) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.autoBotExpandedFlow.collect { expanded ->
+                _localState.update { it.copy(autoBotExpanded = expanded) }
+            }
+        }
+        // Restore authorized live period sync preferences
+        viewModelScope.launch {
+            prefsStore.historicalDataSourceFlow.collect { src ->
+                _localState.update { it.copy(historicalDataSource = src) }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.authorizedApiUrlFlow.collect { url ->
+                _localState.update { state ->
+                    val nextStatus = when {
+                        state.historicalDataSource == "ADMIN_MANUAL" -> MarketSyncStatus.NOT_CONFIGURED
+                        !url.startsWith("https://", ignoreCase = true) -> MarketSyncStatus.NOT_CONFIGURED
+                        state.marketSyncStatus == MarketSyncStatus.NOT_CONFIGURED -> MarketSyncStatus.CONNECTING
+                        else -> state.marketSyncStatus
+                    }
+                    state.copy(authorizedApiUrl = url, marketSyncStatus = nextStatus)
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.historyAutoRefreshEnabledFlow.collect { enabled ->
+                _localState.update { it.copy(historyAutoRefreshEnabled = enabled) }
+            }
+        }
+        // Restore last processed period, last update time, bot status, and UNVERIFIED cached snapshot
+        viewModelScope.launch {
+            val lastProcessed = prefsStore.lastProcessedPeriodIdFlow.first()
+            val lastUpdate = prefsStore.lastSignalUpdateTimeFlow.first()
+            val savedStatusName = prefsStore.savedBotStatusFlow.first()
+            val restoredStatus = runCatching { BotStatus.valueOf(savedStatusName) }.getOrDefault(BotStatus.IDLE)
+            val cachedPid = prefsStore.lastKnownLivePeriodIdFlow.first()
+            val cachedEndMs = prefsStore.lastKnownEndTimeMsFlow.first()
+            val cachedOffsetMs = prefsStore.lastKnownServerOffsetMsFlow.first()
+            val cachedSyncTime = prefsStore.lastSuccessfulSyncTimeFlow.first()
+            val restoredSnapshot = LiveMarketPeriodSyncEngine.restoreCachedSnapshot(
+                periodId = cachedPid,
+                endTimeMs = cachedEndMs,
+                serverClockOffsetMs = cachedOffsetMs,
+                lastSyncTime = cachedSyncTime
+            )
+            _localState.update {
+                it.copy(
+                    lastProcessedPeriodId = lastProcessed,
+                    lastSignalUpdateTime = lastUpdate,
+                    lastSuccessfulSyncTime = cachedSyncTime,
+                    livePeriodId = restoredSnapshot?.periodId ?: it.livePeriodId,
+                    liveSnapshot = restoredSnapshot,
+                    actualRemainingSeconds = null, // Never show unverified timer as live countdown
+                    botStatus = if (restoredStatus == BotStatus.RUNNING) BotStatus.PAUSED else restoredStatus
+                )
+            }
+        }
     }
 
     private fun speakAi(bnText: String, enText: String, flush: Boolean = true) {
@@ -600,23 +793,18 @@ class WingoViewModel(
                 prefsStore.setLanguage(cfg.language)
                 prefsStore.setDarkTheme(cfg.darkTheme)
                 prefsStore.setSoundEnabled(cfg.soundEnabled)
-                val baseline = SimulationEngine.computeLocalStatisticalSignal(latestRounds)
                 _localState.update {
                     it.copy(
                         isLoading = false,
-                        prediction = baseline,
-                        statusTickerBn = if (baseline.signal == "BIG") {
-                            "BIG সিগন্যাল পাওয়া গেছে।"
-                        } else {
-                            "SMALL সিগন্যাল পাওয়া গেছে।"
-                        },
-                        statusTickerEn = "Simulated ${baseline.signal} signal ready. Warning: not guaranteed."
+                        lastSignalUpdateTime = currentTimeString(),
+                        statusTickerBn = "সিগন্যাল সিস্টেম প্রস্তুত।",
+                        statusTickerEn = "Signal systems ready."
                     )
                 }
                 val startBet = SimulationEngine.getBetAmountForStep(cfg, cfg.currentStep.toInt())
                 speakAi(
-                    bnText = "স্বাগতম। উইঙ্গো এআই বট চালু হয়েছে। বর্তমান সম্ভাব্য সিগন্যাল ${baseline.signal}, কনফিডেন্স ${baseline.confidence} শতাংশ। ধাপ ${cfg.currentStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(startBet)}।",
-                    enText = "Welcome. Wingo AI Bot is active. Current simulated signal is ${baseline.signal} at ${baseline.confidence} percent confidence. Step ${cfg.currentStep}, next bet ${SimulationEngine.formatBdt(startBet)}."
+                    bnText = "স্বাগতম। উইঙ্গো এআই বট চালু হয়েছে। ধাপ ${cfg.currentStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(startBet)}।",
+                    enText = "Welcome. Wingo AI Bot is active. Step ${cfg.currentStep}, next bet ${SimulationEngine.formatBdt(startBet)}."
                 )
             }.onFailure { err ->
                 _localState.update {
@@ -629,93 +817,232 @@ class WingoViewModel(
         }
     }
 
-    private fun startRoundCountdownTimer() {
-        timerJob?.cancel()
-        timerJob = viewModelScope.launch {
+    /**
+     * Synchronizes period ID, actual remaining time, and completed historical records strictly
+     * against the admin-configured authorized live HTTPS API URL.
+     *
+     * NEVER runs an independent 30-second countdown or wraps 0 -> 30 locally.
+     * When live period information is unavailable or stale, processing is paused and
+     * DATA CONNECTION ERROR is surfaced clearly.
+     */
+    private fun startMarketSyncLoop() {
+        marketSyncJob?.cancel()
+        marketSyncJob = viewModelScope.launch {
             while (isActive) {
+                val nowMs = System.currentTimeMillis()
+                val state = uiState.value
+                val histSource = state.historicalDataSource
+                val apiUrl = state.authorizedApiUrl.trim()
+                val autoRefresh = state.historyAutoRefreshEnabled
+
+                if (histSource == "ADMIN_MANUAL") {
+                    _localState.update {
+                        it.copy(
+                            marketSyncStatus = MarketSyncStatus.NOT_CONFIGURED,
+                            actualRemainingSeconds = null,
+                            secondsRemaining = 0,
+                            syncStatusMessage = "Manual history mode active — no live period feed connected."
+                        )
+                    }
+                    delay(2000L)
+                    continue
+                }
+
+                if (!apiUrl.startsWith("https://", ignoreCase = true)) {
+                    _localState.update {
+                        it.copy(
+                            marketSyncStatus = MarketSyncStatus.NOT_CONFIGURED,
+                            actualRemainingSeconds = null,
+                            secondsRemaining = 0,
+                            botStatus = if (it.botStatus == BotStatus.RUNNING) BotStatus.PAUSED else it.botStatus,
+                            syncStatusMessage = "No authorized HTTPS Wingo 30S API URL configured."
+                        )
+                    }
+                    delay(2000L)
+                    continue
+                }
+
+                // Recompute actual remaining time strictly from verified snapshot + server clock offset
+                val snap = _localState.value.liveSnapshot
+                val stale = LiveMarketPeriodSyncEngine.isDataStale(snap, nowMs)
+                val computedRem = if (!stale) {
+                    LiveMarketPeriodSyncEngine.computeActualRemainingSeconds(snap, nowMs)
+                } else null
+
+                if (snap != null && snap.isVerifiedLive && stale) {
+                    _localState.update {
+                        it.copy(
+                            marketSyncStatus = MarketSyncStatus.DATA_CONNECTION_ERROR,
+                            actualRemainingSeconds = null,
+                            secondsRemaining = 0,
+                            botStatus = if (it.botStatus == BotStatus.RUNNING) BotStatus.PAUSED else it.botStatus,
+                            statusTickerBn = "DATA CONNECTION ERROR: লাইভ পিরিয়ড ডেটা পুরনো হয়ে গেছে।",
+                            statusTickerEn = "DATA CONNECTION ERROR: Live period feed is stale.",
+                            syncStatusMessage = "DATA CONNECTION ERROR: Live feed stale (>18s without server update)."
+                        )
+                    }
+                } else if (computedRem != null) {
+                    _localState.update {
+                        it.copy(
+                            actualRemainingSeconds = computedRem,
+                            secondsRemaining = computedRem
+                        )
+                    }
+                }
+
+                if (autoRefresh) {
+                    val minIntervalMs = when {
+                        reconnectAttempt > 0 -> LiveMarketPeriodSyncEngine.nextReconnectDelayMs(reconnectAttempt)
+                        computedRem == 0 -> 2_000L
+                        else -> 4_000L
+                    }
+                    if (lastMarketPollMs == 0L || (nowMs - lastMarketPollMs) >= minIntervalMs) {
+                        pollAuthorizedMarketOnce(apiUrl = apiUrl, forceManual = false)
+                    }
+                }
+
                 delay(1000L)
-                val currentSec = _localState.value.secondsRemaining
-                if (currentSec <= 1) {
-                    val status = _localState.value.botStatus
-                    if (status == BotStatus.RUNNING && !autoTickLock) {
-                        executeRoundInternal(mode = "AUTO")
-                    } else {
-                        val baseline = SimulationEngine.computeLocalStatisticalSignal(latestRounds)
+            }
+        }
+    }
+
+    private suspend fun pollAuthorizedMarketOnce(apiUrl: String, forceManual: Boolean) {
+        if (isPollingMarket) return
+        val cleanUrl = apiUrl.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
+            _localState.update {
+                it.copy(
+                    marketSyncStatus = MarketSyncStatus.NOT_CONFIGURED,
+                    actualRemainingSeconds = null,
+                    syncStatusMessage = "Authorized API URL must start with https://",
+                    infoMessage = if (forceManual) "Authorized API URL must start with https://" else it.infoMessage
+                )
+            }
+            return
+        }
+
+        isPollingMarket = true
+        lastMarketPollMs = System.currentTimeMillis()
+        try {
+            _localState.update {
+                it.copy(
+                    marketSyncStatus = if (reconnectAttempt > 0) MarketSyncStatus.RECONNECTING else MarketSyncStatus.CONNECTING
+                )
+            }
+            when (val res = AuthorizedPeriodDataClient.fetchLiveAndHistory(cleanUrl, sourceName = "Authorized API")) {
+                is AuthorizedMarketFetchResult.Success -> {
+                    val nowMs = System.currentTimeMillis()
+                    val stamp = currentTimeString()
+                    reconnectAttempt = 0
+                    val currentHistory = _localState.value.historicalPeriods
+                    val offset = _localState.value.system1Offset
+                    val mergeResult = LiveMarketPeriodSyncEngine.mergeAndVerifyHistory(
+                        existing = currentHistory,
+                        incoming = res.payload.historicalRecords,
+                        requiredOffset = offset
+                    )
+                    if (mergeResult.addedCount > 0 || mergeResult.mergedRecords.size != currentHistory.size) {
+                        prefsStore.saveLocalHistoricalPeriods(mergeResult.mergedRecords)
+                    }
+
+                    val live = res.payload.livePeriod
+                    if (live != null) {
+                        val prevPid = _localState.value.livePeriodId
+                        val isNew = LiveMarketPeriodSyncEngine.isNewPeriod(prevPid, live.periodId)
+                        val missed = LiveMarketPeriodSyncEngine.detectMissedPeriodCount(prevPid, live.periodId)
+                        val rem = LiveMarketPeriodSyncEngine.computeActualRemainingSeconds(live, nowMs)
+                        prefsStore.saveCachedLivePeriodSnapshot(
+                            periodId = live.periodId,
+                            endTimeMs = live.endTimeMs ?: 0L,
+                            serverClockOffsetMs = live.serverClockOffsetMs,
+                            lastSyncTime = stamp,
+                            lastSyncEpochMs = nowMs
+                        )
+                        val totalMissed = _localState.value.missedPeriodsCount + missed
+                        val statusMsg = buildString {
+                            append("Synced • ${mergeResult.mergedRecords.size} records")
+                            if (mergeResult.totalMissingCount > 0) {
+                                append(" (${mergeResult.totalMissingCount} missing)")
+                            }
+                            if (mergeResult.addedCount > 0) {
+                                append(" • +${mergeResult.addedCount} recovered")
+                            }
+                            if (missed > 0) {
+                                append(" • Missed $missed period(s)")
+                            }
+                        }
                         _localState.update {
                             it.copy(
-                                secondsRemaining = ROUND_DURATION_SEC,
-                                prediction = if (it.isAiAnalyzingSignal) it.prediction else baseline,
-                                statusTickerBn = "পরবর্তী রাউন্ড বিশ্লেষণ চলছে।",
-                                statusTickerEn = "Analyzing next simulated round..."
+                                marketSyncStatus = MarketSyncStatus.CONNECTED,
+                                liveSnapshot = live,
+                                livePeriodId = live.periodId,
+                                currentRoundId = live.periodId,
+                                actualRemainingSeconds = rem,
+                                secondsRemaining = rem ?: 0,
+                                lastSuccessfulSyncTime = stamp,
+                                lastSignalUpdateTime = stamp,
+                                historicalPeriods = mergeResult.mergedRecords,
+                                missingRecordsCount = mergeResult.totalMissingCount,
+                                missedPeriodsCount = totalMissed,
+                                syncStatusMessage = statusMsg,
+                                statusTickerBn = if (isNew) {
+                                    "নতুন লাইভ পিরিয়ড: ${live.periodId}"
+                                } else it.statusTickerBn,
+                                statusTickerEn = if (isNew) {
+                                    "New live period: ${live.periodId}"
+                                } else it.statusTickerEn,
+                                infoMessage = if (forceManual) statusMsg else it.infoMessage
+                            )
+                        }
+                        if (isNew && live.periodId != lastAnnouncedLivePeriodId) {
+                            lastAnnouncedLivePeriodId = live.periodId
+                            val snapNow = uiState.value
+                            if (snapNow.botStatus == BotStatus.RUNNING && !autoTickLock) {
+                                if (SignalSourceResolver.shouldProcessPeriod(live.periodId, snapNow.lastProcessedPeriodId)) {
+                                    executeRoundInternal(mode = "AUTO")
+                                }
+                            } else {
+                                refreshActiveSignalNow(silent = true)
+                            }
+                        }
+                    } else {
+                        val msg = "DATA CONNECTION ERROR: API returned ${mergeResult.mergedRecords.size} records but no live period ID / remaining time."
+                        _localState.update {
+                            it.copy(
+                                marketSyncStatus = MarketSyncStatus.DATA_CONNECTION_ERROR,
+                                actualRemainingSeconds = null,
+                                secondsRemaining = 0,
+                                lastSuccessfulSyncTime = stamp,
+                                historicalPeriods = mergeResult.mergedRecords,
+                                missingRecordsCount = mergeResult.totalMissingCount,
+                                botStatus = if (it.botStatus == BotStatus.RUNNING) BotStatus.PAUSED else it.botStatus,
+                                syncStatusMessage = msg,
+                                statusTickerBn = msg,
+                                statusTickerEn = msg,
+                                infoMessage = if (forceManual) msg else it.infoMessage
                             )
                         }
                     }
-                } else {
-                    val nextSec = currentSec - 1
-                    val snapPred = _localState.value.prediction
-                    val snapBet = SimulationEngine.getBetAmountForStep(latestConfig, latestConfig.currentStep.toInt())
-                    _localState.update { state ->
-                        val tickerBn = when {
-                            nextSec == 25 -> "নতুন রাউন্ড বিশ্লেষণ চলছে।"
-                            nextSec == 15 -> if (state.prediction.signal == "BIG") {
-                                "BIG সিগন্যাল পাওয়া গেছে।"
-                            } else {
-                                "SMALL সিগন্যাল পাওয়া গেছে।"
-                            }
-                            nextSec == 5 -> "পরবর্তী রাউন্ডের জন্য প্রস্তুত।"
-                            else -> state.statusTickerBn
-                        }
-                        val tickerEn = when {
-                            nextSec == 25 -> "Analyzing new round..."
-                            nextSec == 15 -> "${state.prediction.signal} signal ready."
-                            nextSec == 5 -> "Ready for next round."
-                            else -> state.statusTickerEn
-                        }
-                        state.copy(
-                            secondsRemaining = nextSec,
-                            statusTickerBn = tickerBn,
-                            statusTickerEn = tickerEn
+                }
+                is AuthorizedMarketFetchResult.Failure -> {
+                    reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(5)
+                    val errMsg = "DATA CONNECTION ERROR: ${res.errorMessage}"
+                    _localState.update {
+                        it.copy(
+                            marketSyncStatus = MarketSyncStatus.DATA_CONNECTION_ERROR,
+                            actualRemainingSeconds = null,
+                            secondsRemaining = 0,
+                            botStatus = if (it.botStatus == BotStatus.RUNNING) BotStatus.PAUSED else it.botStatus,
+                            syncStatusMessage = errMsg,
+                            statusTickerBn = errMsg,
+                            statusTickerEn = errMsg,
+                            infoMessage = if (forceManual) errMsg else it.infoMessage
                         )
-                    }
-                    when (nextSec) {
-                        25 -> speakAi(
-                            bnText = "নতুন রাউন্ড বিশ্লেষণ চলছে।",
-                            enText = "Analyzing new round."
-                        )
-                        15 -> {
-                            val activeSys = uiState.value.resolvedActiveSystem
-                            val activePred = uiState.value.prediction
-                            if (activeSys == "NONE") {
-                                speakAi(
-                                    bnText = "সিস্টেম ১ এবং সিস্টেম ২ উভয়ই বন্ধ আছে। কোনো সিগন্যাল তৈরি হচ্ছে না।",
-                                    enText = "Both signal systems are off. No signal generated."
-                                )
-                            } else if (!activePred.isSignalAvailable) {
-                                speakAi(
-                                    bnText = activePred.reasonBn,
-                                    enText = activePred.reasonEn
-                                )
-                            } else {
-                                val sysLabelBn = if (activeSys == "SYSTEM_1") "সিস্টেম ১ হিস্ট্রি সিগন্যাল" else "সিস্টেম ২ এক্সটার্নাল সিগন্যাল"
-                                val sysLabelEn = if (activeSys == "SYSTEM_1") "System 1 history signal" else "System 2 external signal"
-                                speakAi(
-                                    bnText = "$sysLabelBn থেকে ${activePred.signal} সিগন্যাল পাওয়া গেছে। পিরিয়ড ${activePred.periodId}।",
-                                    enText = "$sysLabelEn generated ${activePred.signal} for period ${activePred.periodId}."
-                                )
-                            }
-                        }
-                        5 -> {
-                            val sys = uiState.value.resolvedActiveSystem
-                            if (sys != "NONE" && uiState.value.prediction.isSignalAvailable) {
-                                speakAi(
-                                    bnText = "পরবর্তী রাউন্ডের জন্য প্রস্তুত। পরবর্তী বেট ${SimulationEngine.formatBdt(snapBet)}, ধাপ ${latestConfig.currentStep}।",
-                                    enText = "Ready for next round. Next virtual bet ${SimulationEngine.formatBdt(snapBet)} at step ${latestConfig.currentStep}."
-                                )
-                            }
-                        }
                     }
                 }
             }
+        } finally {
+            isPollingMarket = false
         }
     }
 
@@ -735,6 +1062,7 @@ class WingoViewModel(
             return
         }
         soundFeedback.playTick(cfg.soundEnabled)
+        viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.RUNNING.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.RUNNING,
@@ -743,13 +1071,12 @@ class WingoViewModel(
                 infoMessage = if (cfg.language == "en") "Auto simulation started" else "অটো সিমুলেশন শুরু হয়েছে"
             )
         }
-        val activePred = _localState.value.prediction
+        val activePred = uiState.value.prediction
         val activeBet = SimulationEngine.getBetAmountForStep(cfg, cfg.currentStep.toInt())
         speakAi(
             bnText = "অটো বেট সিমুলেশন চালু হয়েছে। সিগন্যাল ${activePred.signal}, ধাপ ${cfg.currentStep}, বেট ${SimulationEngine.formatBdt(activeBet)}।",
             enText = "Auto Bet simulation started. Signal ${activePred.signal}, step ${cfg.currentStep}, bet ${SimulationEngine.formatBdt(activeBet)}."
         )
-        // Trigger an immediate simulated round when starting if countdown is high? Keep natural countdown or fast run!
         if (!autoTickLock) {
             viewModelScope.launch { executeRoundInternal(mode = "AUTO") }
         }
@@ -757,6 +1084,7 @@ class WingoViewModel(
 
     fun pauseAutoBet() {
         soundFeedback.playTick(latestConfig.soundEnabled)
+        viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.PAUSED.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.PAUSED,
@@ -773,6 +1101,7 @@ class WingoViewModel(
     fun resumeAutoBet() {
         val cfg = latestConfig
         soundFeedback.playTick(cfg.soundEnabled)
+        viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.RUNNING.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.RUNNING,
@@ -790,6 +1119,7 @@ class WingoViewModel(
 
     fun stopAutoBet() {
         soundFeedback.playTick(latestConfig.soundEnabled)
+        viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.STOPPED.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.STOPPED,
@@ -822,9 +1152,37 @@ class WingoViewModel(
                 return
             }
 
-            val roundId = SimulationEngine.generateRoundId(cfg.totalBets + 1L)
             val snap = uiState.value
             val activeSystem = snap.resolvedActiveSystem
+
+            // Strict live period verification for AUTO mode in AUTHORIZED_API mode
+            if (mode == "AUTO" && activeSystem == "SYSTEM_1" && snap.historicalDataSource == "AUTHORIZED_API") {
+                if (snap.marketSyncStatus != MarketSyncStatus.CONNECTED || snap.livePeriodId.isBlank()) {
+                    val err = "DATA CONNECTION ERROR: ${snap.syncStatusMessage}"
+                    _localState.update {
+                        it.copy(
+                            botStatus = BotStatus.PAUSED,
+                            statusTickerBn = err,
+                            statusTickerEn = err,
+                            errorMessage = err
+                        )
+                    }
+                    return
+                }
+            }
+
+            val roundId = if (snap.historicalDataSource == "AUTHORIZED_API" && snap.livePeriodId.isNotBlank()) {
+                snap.livePeriodId
+            } else if (mode == "MANUAL") {
+                SimulationEngine.generateRoundId(cfg.totalBets + 1L)
+            } else {
+                snap.livePeriodId.ifBlank { SimulationEngine.generateRoundId(cfg.totalBets + 1L) }
+            }
+
+            // Prevent duplicate processing of the exact same period during rapid auto-ticks or restarts
+            if (mode == "AUTO" && !SignalSourceResolver.shouldProcessPeriod(roundId, snap.lastProcessedPeriodId)) {
+                return
+            }
 
             if (activeSystem == "NONE") {
                 val msgBn = "সিস্টেম ১ এবং সিস্টেম ২ উভয়ই বন্ধ। অ্যাডমিন প্যানেল থেকে একটি সিস্টেম চালু করুন।"
@@ -893,16 +1251,18 @@ class WingoViewModel(
                     }
                 }
             } else {
-                // SYSTEM_1: Ordered historical period offset lookup (NO direct subtraction!)
-                val orderedHistory = PeriodHistorySignalEngine.buildOrderedRecords(
-                    adminRecords = snap.historicalPeriods,
-                    simulatedRounds = latestRounds
+                // SYSTEM_1: Ordered historical period offset lookup (NO direct subtraction & NO fabricated rounds!)
+                val verified = LiveMarketPeriodSyncEngine.mergeAndVerifyHistory(
+                    existing = snap.historicalPeriods,
+                    incoming = emptyList(),
+                    requiredOffset = snap.system1Offset
                 )
+                val orderedRecords = PeriodHistorySignalEngine.buildOrderedRecords(verified.mergedRecords, emptyList())
                 val s1Eval = PeriodHistorySignalEngine.evaluate(
                     enabled = true,
                     offsetRaw = snap.system1Offset,
                     currentPeriodId = roundId,
-                    orderedCompletedHistoryNewestFirst = orderedHistory
+                    orderedCompletedHistoryNewestFirst = orderedRecords
                 )
                 if (s1Eval.status != HistorySignalStatus.READY || s1Eval.generatedSignal == null) {
                     _localState.update {
@@ -993,16 +1353,18 @@ class WingoViewModel(
                 return
             }
 
-            val nextPrediction = SimulationEngine.computeLocalStatisticalSignal(
-                listOf(resolution.round) + latestRounds
-            )
+            val stamp = currentTimeString()
+            prefsStore.setLastProcessedPeriod(roundId, stamp)
 
             val shouldStop = resolution.stopReasonBn != null
+            if (shouldStop && mode == "AUTO") {
+                prefsStore.setSavedBotStatus(BotStatus.STOPPED.name)
+            }
             _localState.update {
                 it.copy(
-                    secondsRemaining = ROUND_DURATION_SEC,
-                    prediction = nextPrediction,
                     signalSourceLabel = resolvedSourceLabel,
+                    lastProcessedPeriodId = roundId,
+                    lastSignalUpdateTime = stamp,
                     lastRoundBanner = resolution.round,
                     botStatus = if (shouldStop && mode == "AUTO") BotStatus.STOPPED else it.botStatus,
                     statusTickerBn = if (shouldStop && mode == "AUTO") {
@@ -1033,18 +1395,30 @@ class WingoViewModel(
             val resultBn = if (shouldStop && mode == "AUTO") {
                 "${resolution.stopReasonBn} বর্তমান ভার্চুয়াল ব্যালেন্স ${SimulationEngine.formatBdt(resolution.nextBalance)}।"
             } else if (resolution.round.outcome == "WIN") {
-                "রাউন্ডে জয় হয়েছে! সিগন্যাল ছিলো ${resolution.round.signal}, ফলাফল ${resolution.round.resultLabel} ${resolution.round.resultNumber}। লাভ ${SimulationEngine.formatBdt(resolution.round.profitDelta)}। স্টেপ ১ এ রিসেট হয়েছে। পরবর্তী সিগন্যাল ${nextPrediction.signal}, পরবর্তী বেট ${SimulationEngine.formatBdt(nextBetAmount)}।"
+                "রাউন্ডে জয় হয়েছে! সিগন্যাল ছিলো ${resolution.round.signal}, ফলাফল ${resolution.round.resultLabel} ${resolution.round.resultNumber}। লাভ ${SimulationEngine.formatBdt(resolution.round.profitDelta)}। স্টেপ ১ এ রিসেট হয়েছে। পরবর্তী বেট ${SimulationEngine.formatBdt(nextBetAmount)}।"
             } else {
-                "রাউন্ডে লস হয়েছে। সিগন্যাল ছিলো ${resolution.round.signal}, ফলাফল ${resolution.round.resultLabel} ${resolution.round.resultNumber}। লস ${SimulationEngine.formatBdt(resolution.round.profitDelta)}। পরবর্তী ধাপ ${resolution.nextStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(nextBetAmount)}। নতুন সিগন্যাল ${nextPrediction.signal}।"
+                "রাউন্ডে লস হয়েছে। সিগন্যাল ছিলো ${resolution.round.signal}, ফলাফল ${resolution.round.resultLabel} ${resolution.round.resultNumber}। লস ${SimulationEngine.formatBdt(resolution.round.profitDelta)}। পরবর্তী ধাপ ${resolution.nextStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(nextBetAmount)}।"
             }
             val resultEn = if (shouldStop && mode == "AUTO") {
                 "${resolution.stopReasonEn ?: "Auto simulation stopped."} Balance is ${SimulationEngine.formatBdt(resolution.nextBalance)}."
             } else if (resolution.round.outcome == "WIN") {
-                "Win! Signal ${resolution.round.signal}, result ${resolution.round.resultLabel} ${resolution.round.resultNumber}. Profit ${SimulationEngine.formatBdt(resolution.round.profitDelta)}. Reset to step 1. Next signal ${nextPrediction.signal}, next bet ${SimulationEngine.formatBdt(nextBetAmount)}."
+                "Win! Signal ${resolution.round.signal}, result ${resolution.round.resultLabel} ${resolution.round.resultNumber}. Profit ${SimulationEngine.formatBdt(resolution.round.profitDelta)}. Reset to step 1. Next bet ${SimulationEngine.formatBdt(nextBetAmount)}."
             } else {
-                "Loss. Signal ${resolution.round.signal}, result ${resolution.round.resultLabel} ${resolution.round.resultNumber}. Delta ${SimulationEngine.formatBdt(resolution.round.profitDelta)}. Advancing to step ${resolution.nextStep}, next bet ${SimulationEngine.formatBdt(nextBetAmount)}. Next signal ${nextPrediction.signal}."
+                "Loss. Signal ${resolution.round.signal}, result ${resolution.round.resultLabel} ${resolution.round.resultNumber}. Delta ${SimulationEngine.formatBdt(resolution.round.profitDelta)}. Advancing to step ${resolution.nextStep}, next bet ${SimulationEngine.formatBdt(nextBetAmount)}."
             }
             speakAi(bnText = resultBn, enText = resultEn, flush = true)
+            if (_localState.value.notificationsEnabled) {
+                val notifyKey = "${roundId}_${resolution.round.outcome}"
+                if (notifyKey != lastNotifiedPeriodKey) {
+                    lastNotifiedPeriodKey = notifyKey
+                    notificationHelper?.notifyNewSignal(
+                        signal = "${currentPrediction.signal} (${resolution.round.outcome})",
+                        periodId = roundId,
+                        originLabel = resolvedSourceLabel,
+                        extraNote = "Step ${resolution.round.stepNumber} • Bal ${SimulationEngine.formatBdt(resolution.nextBalance)}"
+                    )
+                }
+            }
         } finally {
             autoTickLock = false
         }
@@ -1315,8 +1689,6 @@ class WingoViewModel(
                 _localState.update {
                     it.copy(
                         lastRoundBanner = null,
-                        secondsRemaining = ROUND_DURATION_SEC,
-                        prediction = SimulationEngine.computeLocalStatisticalSignal(emptyList()),
                         infoMessage = if (latestConfig.language == "en") {
                             "Simulation reset to ${SimulationEngine.formatBdt(startingBalance)}"
                         } else {
@@ -1501,6 +1873,18 @@ class WingoViewModel(
                 aiAssistantEnabled = cleanDoc.aiAssistantEnabled,
                 noticeBannerBn = cleanDoc.noticeBannerBn
             )
+            prefsStore.setDualSignalSettings(
+                system1Enabled = cleanDoc.system1Enabled,
+                system1Offset = cleanDoc.system1Offset.toInt().coerceIn(1, 200),
+                system2Enabled = cleanDoc.system2Enabled,
+                activeSignalPriority = cleanDoc.activeSignalPriority,
+                externalDataFormat = cleanDoc.externalDataFormat
+            )
+            prefsStore.setDataSourceSettings(
+                historicalDataSource = cleanDoc.historicalDataSource,
+                authorizedApiUrl = cleanDoc.authorizedApiUrl,
+                historyAutoRefreshEnabled = cleanDoc.historyAutoRefreshEnabled
+            )
             _localState.update {
                 it.copy(
                     dragonThemeCode = cleanDoc.dragonTheme,
@@ -1511,6 +1895,14 @@ class WingoViewModel(
                     activeWebsiteUrl = cleanDoc.activeWebsiteUrl,
                     signalSourceMode = cleanDoc.signalSourceMode,
                     aiAssistantEnabled = cleanDoc.aiAssistantEnabled,
+                    system1Enabled = cleanDoc.system1Enabled,
+                    system1Offset = cleanDoc.system1Offset.toInt().coerceIn(1, 200),
+                    system2Enabled = cleanDoc.system2Enabled,
+                    activeSignalPriority = cleanDoc.activeSignalPriority,
+                    externalDataFormat = cleanDoc.externalDataFormat,
+                    historicalDataSource = cleanDoc.historicalDataSource,
+                    authorizedApiUrl = cleanDoc.authorizedApiUrl,
+                    historyAutoRefreshEnabled = cleanDoc.historyAutoRefreshEnabled,
                     adminConfig = cleanDoc
                 )
             }
@@ -1611,6 +2003,140 @@ class WingoViewModel(
         }
     }
 
+    fun updateDataSourceConfig(
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) {
+        val safeSource = if (historicalDataSource == "ADMIN_MANUAL") "ADMIN_MANUAL" else "AUTHORIZED_API"
+        val cleanUrl = authorizedApiUrl.trim().take(300)
+        if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            _localState.update { it.copy(errorMessage = "Authorized API URL must start with https://") }
+            return
+        }
+        viewModelScope.launch {
+            reconnectAttempt = 0
+            lastMarketPollMs = 0L
+            prefsStore.setDataSourceSettings(
+                historicalDataSource = safeSource,
+                authorizedApiUrl = cleanUrl,
+                historyAutoRefreshEnabled = historyAutoRefreshEnabled
+            )
+            val updatedCfg = _localState.value.adminConfig.copy(
+                historicalDataSource = safeSource,
+                authorizedApiUrl = cleanUrl,
+                historyAutoRefreshEnabled = historyAutoRefreshEnabled
+            )
+            _localState.update {
+                it.copy(
+                    historicalDataSource = safeSource,
+                    authorizedApiUrl = cleanUrl,
+                    historyAutoRefreshEnabled = historyAutoRefreshEnabled,
+                    marketSyncStatus = if (safeSource == "AUTHORIZED_API" && cleanUrl.startsWith("https://", true)) {
+                        MarketSyncStatus.CONNECTING
+                    } else {
+                        MarketSyncStatus.NOT_CONFIGURED
+                    },
+                    actualRemainingSeconds = null,
+                    adminConfig = updatedCfg,
+                    infoMessage = if (latestConfig.language == "en") {
+                        "Data source settings saved."
+                    } else {
+                        "ডেটা সোর্স সেটিংস সংরক্ষিত হয়েছে।"
+                    }
+                )
+            }
+            if (isCloudMode && isAdminUser) {
+                repository.saveGlobalConfig(updatedCfg).onFailure { err ->
+                    _localState.update { it.copy(errorMessage = err.localizedMessage ?: "Cloud save failed.") }
+                }
+            }
+            if (safeSource == "AUTHORIZED_API" && cleanUrl.startsWith("https://", true)) {
+                pollAuthorizedMarketOnce(apiUrl = cleanUrl, forceManual = true)
+            }
+        }
+    }
+
+    fun triggerManualSyncNow() {
+        val url = uiState.value.authorizedApiUrl.trim()
+        val source = uiState.value.historicalDataSource
+        if (source == "ADMIN_MANUAL") {
+            refreshActiveSignalNow(silent = false)
+            return
+        }
+        viewModelScope.launch {
+            reconnectAttempt = 0
+            pollAuthorizedMarketOnce(apiUrl = url, forceManual = true)
+        }
+    }
+
+    fun updateDataSourceConfig(
+        historicalDataSource: String,
+        authorizedApiUrl: String,
+        historyAutoRefreshEnabled: Boolean
+    ) {
+        val safeSource = if (historicalDataSource == "ADMIN_MANUAL") "ADMIN_MANUAL" else "AUTHORIZED_API"
+        val cleanUrl = authorizedApiUrl.trim().take(300)
+        if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            _localState.update { it.copy(errorMessage = "Authorized API URL must start with https://") }
+            return
+        }
+        viewModelScope.launch {
+            reconnectAttempt = 0
+            lastMarketPollMs = 0L
+            prefsStore.setDataSourceSettings(
+                historicalDataSource = safeSource,
+                authorizedApiUrl = cleanUrl,
+                historyAutoRefreshEnabled = historyAutoRefreshEnabled
+            )
+            val updatedCfg = _localState.value.adminConfig.copy(
+                historicalDataSource = safeSource,
+                authorizedApiUrl = cleanUrl,
+                historyAutoRefreshEnabled = historyAutoRefreshEnabled
+            )
+            _localState.update {
+                it.copy(
+                    historicalDataSource = safeSource,
+                    authorizedApiUrl = cleanUrl,
+                    historyAutoRefreshEnabled = historyAutoRefreshEnabled,
+                    marketSyncStatus = if (safeSource == "AUTHORIZED_API" && cleanUrl.startsWith("https://", true)) {
+                        MarketSyncStatus.CONNECTING
+                    } else {
+                        MarketSyncStatus.NOT_CONFIGURED
+                    },
+                    actualRemainingSeconds = null,
+                    adminConfig = updatedCfg,
+                    infoMessage = if (latestConfig.language == "en") {
+                        "Data source settings saved."
+                    } else {
+                        "ডেটা সোর্স সেটিংস সংরক্ষিত হয়েছে।"
+                    }
+                )
+            }
+            if (isCloudMode && isAdminUser) {
+                repository.saveGlobalConfig(updatedCfg).onFailure { err ->
+                    _localState.update { it.copy(errorMessage = err.localizedMessage ?: "Cloud save failed.") }
+                }
+            }
+            if (safeSource == "AUTHORIZED_API" && cleanUrl.startsWith("https://", true)) {
+                pollAuthorizedMarketOnce(apiUrl = cleanUrl, forceManual = true)
+            }
+        }
+    }
+
+    fun triggerManualSyncNow() {
+        val url = uiState.value.authorizedApiUrl.trim()
+        val source = uiState.value.historicalDataSource
+        if (source == "ADMIN_MANUAL") {
+            refreshActiveSignalNow(silent = false)
+            return
+        }
+        viewModelScope.launch {
+            reconnectAttempt = 0
+            pollAuthorizedMarketOnce(apiUrl = url, forceManual = true)
+        }
+    }
+
     fun saveHistoricalPeriodRecord(
         periodId: String,
         resultLabel: String,
@@ -1658,6 +2184,58 @@ class WingoViewModel(
         }
     }
 
+    fun refreshActiveSignalNow(silent: Boolean = false) {
+        val snap = uiState.value
+        val stamp = currentTimeString()
+        when (snap.resolvedActiveSystem) {
+            "SYSTEM_1" -> {
+                val verified = LiveMarketPeriodSyncEngine.mergeAndVerifyHistory(
+                    existing = snap.historicalPeriods,
+                    incoming = emptyList(),
+                    requiredOffset = snap.system1Offset
+                )
+                val orderedRecords = PeriodHistorySignalEngine.buildOrderedRecords(verified.mergedRecords, emptyList())
+                val eval = PeriodHistorySignalEngine.evaluate(
+                    enabled = true,
+                    offsetRaw = snap.system1Offset,
+                    currentPeriodId = snap.currentRoundId.ifBlank { "UNSYNCED" },
+                    orderedCompletedHistoryNewestFirst = orderedRecords
+                )
+                _localState.update {
+                    it.copy(
+                        system1Result = eval,
+                        lastSignalUpdateTime = stamp,
+                        infoMessage = if (!silent) (if (latestConfig.language == "en") eval.messageEn else eval.messageBn) else it.infoMessage
+                    )
+                }
+                if (eval.status == HistorySignalStatus.READY && eval.generatedSignal != null && _localState.value.notificationsEnabled) {
+                    val key = "SYS1_${snap.currentRoundId}_${eval.sourcePeriodId}"
+                    if (key != lastNotifiedPeriodKey) {
+                        lastNotifiedPeriodKey = key
+                        notificationHelper?.notifyNewSignal(
+                            signal = eval.generatedSignal,
+                            periodId = snap.currentRoundId,
+                            originLabel = eval.originLabel,
+                            extraNote = "Target: ${eval.sourcePeriodId}"
+                        )
+                    }
+                }
+            }
+            "SYSTEM_2" -> refreshExternalSignalNow()
+            else -> {
+                _localState.update {
+                    it.copy(
+                        lastSignalUpdateTime = stamp,
+                        infoMessage = if (!silent) {
+                            if (latestConfig.language == "en") "Both signal systems are OFF."
+                            else "সিস্টেম ১ এবং সিস্টেম ২ উভয়ই বন্ধ আছে।"
+                        } else it.infoMessage
+                    )
+                }
+            }
+        }
+    }
+
     fun refreshExternalSignalNow() {
         val feeds = uiState.value.signalFeeds
         val fmt = uiState.value.externalDataFormat
@@ -1668,6 +2246,7 @@ class WingoViewModel(
             when (val res = SignalFeedClient.fetchFromFirstEnabledFeed(feeds, fmt)) {
                 is ExternalFeedFetchResult.Success -> {
                     val incoming = res.signal
+                    val stamp = currentTimeString()
                     val updatedHist = (listOf(incoming) + _localState.value.externalSignalHistory).take(30)
                     _localState.update {
                         it.copy(
@@ -1675,8 +2254,21 @@ class WingoViewModel(
                             externalLastError = null,
                             externalIncomingSignal = incoming,
                             externalSignalHistory = updatedHist,
+                            lastSignalUpdateTime = stamp,
                             externalPreviewMessage = "HTTP ${res.httpCode} • ${incoming.signal} • Period: ${incoming.periodId} • ${incoming.formatUsed}"
                         )
+                    }
+                    if (_localState.value.notificationsEnabled) {
+                        val key = "SYS2_${incoming.periodId}_${incoming.signalTime}"
+                        if (key != lastNotifiedPeriodKey) {
+                            lastNotifiedPeriodKey = key
+                            notificationHelper?.notifyNewSignal(
+                                signal = incoming.signal,
+                                periodId = incoming.periodId,
+                                originLabel = "SYSTEM 2 • ${incoming.sourceName}",
+                                extraNote = "Time ${incoming.signalTime}"
+                            )
+                        }
                     }
                     speakAi(
                         bnText = "সিস্টেম ২ এক্সটার্নাল সিগন্যাল আপডেট: ${incoming.signal}, পিরিয়ড ${incoming.periodId}।",
@@ -1688,11 +2280,52 @@ class WingoViewModel(
                         it.copy(
                             externalConnectionStatus = "ERROR",
                             externalLastError = res.errorMessage,
+                            lastSignalUpdateTime = currentTimeString(),
                             externalPreviewMessage = "ERROR: ${res.errorMessage}"
                         )
                     }
                 }
             }
+        }
+    }
+
+    fun saveSignalBotPosition(xFrac: Float, yFrac: Float) {
+        viewModelScope.launch {
+            prefsStore.setSignalBotPosition(xFrac, yFrac)
+        }
+    }
+
+    fun setSignalBotVisible(visible: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setSignalBotVisible(visible)
+            _localState.update { it.copy(signalBotVisible = visible) }
+        }
+    }
+
+    fun setSignalBotExpanded(expanded: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setSignalBotExpanded(expanded)
+            _localState.update { it.copy(signalBotExpanded = expanded) }
+        }
+    }
+
+    fun saveAutoBotPosition(xFrac: Float, yFrac: Float) {
+        viewModelScope.launch {
+            prefsStore.setAutoBotPosition(xFrac, yFrac)
+        }
+    }
+
+    fun setAutoBotVisible(visible: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoBotVisible(visible)
+            _localState.update { it.copy(autoBotVisible = visible) }
+        }
+    }
+
+    fun setAutoBotExpanded(expanded: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoBotExpanded(expanded)
+            _localState.update { it.copy(autoBotExpanded = expanded) }
         }
     }
 
@@ -1794,7 +2427,7 @@ class WingoViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        timerJob?.cancel()
+        marketSyncJob?.cancel()
         soundFeedback.release()
         voiceAnnouncer.release()
     }

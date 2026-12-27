@@ -33,6 +33,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AiSignalRepository
 import com.example.data.LocalPrefsStore
 import com.example.data.LocalWingoStore
+import com.example.data.SignalNotificationHelper
 import com.example.data.SoundFeedback
 import com.example.data.VoiceAnnouncer
 import com.example.data.WingoRepository
@@ -130,7 +131,8 @@ private fun MainWingoShell(
                     aiRepository = AiSignalRepository(),
                     prefsStore = prefsStore,
                     soundFeedback = SoundFeedback(),
-                    voiceAnnouncer = VoiceAnnouncer(context.applicationContext)
+                    voiceAnnouncer = VoiceAnnouncer(context.applicationContext),
+                    notificationHelper = SignalNotificationHelper(context.applicationContext)
                 )
             }
         }
@@ -210,14 +212,22 @@ private fun MainWingoShell(
             onSaveSignalFeed = viewModel::saveSignalFeed,
             onDeleteSignalFeed = viewModel::deleteSignalFeed,
             onPreviewSignalFeed = viewModel::previewSignalFeed,
-            onRefreshExternalNow = viewModel::refreshExternalSignalNow,
+            onRefreshExternalNow = { viewModel.refreshActiveSignalNow(silent = false) },
             onUpdateDualSignalConfig = viewModel::updateDualSignalConfig,
             onSaveHistoricalPeriod = viewModel::saveHistoricalPeriodRecord,
             onDeleteHistoricalPeriod = viewModel::deleteHistoricalPeriodRecord,
+            onUpdateDataSourceConfig = viewModel::updateDataSourceConfig,
+            onManualSyncNow = viewModel::triggerManualSyncNow,
             onSetExternalWidgetVisible = viewModel::setExternalWidgetVisible,
             onPreviewDragonDesign = viewModel::previewDragonDesign,
             onSaveBotWidgetPosition = viewModel::saveBotWidgetPosition,
-            onSetBotWidgetVisible = viewModel::setBotWidgetVisible
+            onSetBotWidgetVisible = viewModel::setBotWidgetVisible,
+            onSaveSignalBotPosition = viewModel::saveSignalBotPosition,
+            onSetSignalBotVisible = viewModel::setSignalBotVisible,
+            onSetSignalBotExpanded = viewModel::setSignalBotExpanded,
+            onSaveAutoBotPosition = viewModel::saveAutoBotPosition,
+            onSetAutoBotVisible = viewModel::setAutoBotVisible,
+            onSetAutoBotExpanded = viewModel::setAutoBotExpanded
         )
 
         SnackbarHost(
