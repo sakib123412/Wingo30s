@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.PlatformInfo
+import com.example.domain.AppPage
+import com.example.domain.AutoBotPhase
 import com.example.domain.BotStatus
 import com.example.domain.SimulationEngine
 import com.example.ui.WingoUiState
@@ -717,6 +719,130 @@ fun DashboardScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = ext.neonBlue
                     )
+                }
+            }
+        }
+
+        // AUTO BOT ENGINE & EVENT LOG Card
+        item {
+            val phaseColor = when (state.autoBotPhase) {
+                AutoBotPhase.EXECUTING_VIRTUAL_BET, AutoBotPhase.WAITING_RESULT, AutoBotPhase.UPDATING_STATE -> ext.neonGreen
+                AutoBotPhase.ERROR_UNAVAILABLE, AutoBotPhase.SUSPENDED_BACKGROUND -> ext.neonRed
+                AutoBotPhase.WAITING_FOR_SIGNAL, AutoBotPhase.CONNECTING_SIGNAL, AutoBotPhase.INITIALIZING -> ext.neonBlue
+                else -> ext.neonAmber
+            }
+            GlassCard(
+                modifier = Modifier.testTag("engine_event_log_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CyberText(
+                        text = if (isBn) "অটো বট ইঞ্জিন ও ইভেন্ট লগ" else "AUTO BOT ENGINE & EVENT LOG",
+                        isBengali = isBn,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = phaseColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, phaseColor.copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = state.autoBotPhase.name,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = phaseColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "PAGE: ${state.activePage.labelEn.uppercase()}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (state.activePage == AppPage.WINGO_SIMULATOR) ext.neonGreen else ext.neonBlue
+                    )
+                    Text(
+                        text = "ACTIVE BET: ${if (state.activeVirtualBetAmount > 0.0) SimulationEngine.formatBdt(state.activeVirtualBetAmount) else "—"}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (state.activeVirtualBetAmount > 0.0) ext.neonGreen else ext.subtleText
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "LAST RESULT: ${state.lastSimulationResultSummary}",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+                )
+
+                if (!state.backgroundSuspendedNotice.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ext.neonAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, ext.neonAmber.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.backgroundSuspendedNotice,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            color = ext.neonAmber,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "Internal simulator only — external website game data is not accessed.",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 9.sp,
+                    color = ext.subtleText
+                )
+
+                if (state.engineEventLog.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            state.engineEventLog.take(6).forEach { entry ->
+                                Text(
+                                    text = entry,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.AppPage
 import com.example.domain.HistorySignalStatus
 import com.example.domain.MarketSyncStatus
 import com.example.ui.WingoUiState
@@ -85,8 +86,8 @@ fun FloatingSignalBot(
     }
 
     val activeSystemName = when (state.resolvedActiveSystem) {
-        "SYSTEM_1" -> if (isBn) "সিস্টেম ১ • ${state.system1Offset} পিরিয়ড হিস্ট্রি" else "SYS 1 • ${state.system1Offset}P HISTORY"
-        "SYSTEM_2" -> if (isBn) "সিস্টেম ২ • এক্সটার্নাল লিংক" else "SYS 2 • EXTERNAL LINK"
+        "SYSTEM_1" -> if (isBn) "সিস্টেম A • ${state.system1Offset} পিরিয়ড হিস্ট্রি" else "SYS A • ${state.system1Offset}P HISTORY"
+        "SYSTEM_2" -> if (isBn) "সিস্টেম B • এক্সটার্নাল ফিড" else "SYS B • EXTERNAL FEED"
         else -> if (isBn) "বন্ধ (উভয় সিস্টেম OFF)" else "STOPPED (BOTH OFF)"
     }
 
@@ -270,6 +271,23 @@ fun FloatingSignalBot(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (state.activePage == AppPage.WINGO_SIMULATOR) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ext.neonGreen.copy(alpha = 0.2f),
+                                    border = BorderStroke(1.dp, ext.neonGreen.copy(alpha = 0.7f))
+                                ) {
+                                    Text(
+                                        text = "SIMULATOR",
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 7.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.neonGreen,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                         Row {
                             IconButton(

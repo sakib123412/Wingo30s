@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -56,6 +57,7 @@ import com.example.data.AdminConfigDoc
 import com.example.data.ManagedWebsiteDoc
 import com.example.data.PlatformInfo
 import com.example.data.SignalFeedDoc
+import com.example.domain.AppPage
 import com.example.domain.BotStatus
 import com.example.ui.WingoUiState
 import com.example.ui.components.CustomPanelLogo
@@ -75,6 +77,7 @@ private enum class OverlayTab(
     val icon: ImageVector
 ) {
     SIGNAL("signal", "সিগন্যাল", "Signal", Icons.Filled.Dashboard),
+    SIMULATOR("simulator", "সিমুলেটর", "Simulator", Icons.Filled.PlayArrow),
     STEPS("steps", "স্টেপ", "Steps", Icons.Filled.Layers),
     CHAT("chat", "AI চ্যাট", "AI Chat", Icons.Filled.AutoAwesome),
     HISTORY("history", "হিস্ট্রি", "History", Icons.Filled.History),
@@ -144,6 +147,7 @@ fun FloatingAllInOnePanel(
     onManualSyncNow: () -> Unit = {},
     onPreviewDragonDesign: (themeCode: String, title: String, subtitle: String, logoStyle: String, accentHex: String) -> Unit,
     adminTriggerCount: Int = 0,
+    onActivePageChanged: (AppPage) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = WingoTheme.colors
@@ -153,6 +157,18 @@ fun FloatingAllInOnePanel(
         if (adminTriggerCount > 0) {
             activeTab = OverlayTab.ADMIN
         }
+    }
+    LaunchedEffect(activeTab) {
+        val detectedPage = when (activeTab) {
+            OverlayTab.SIGNAL -> AppPage.SIGNAL_PANEL
+            OverlayTab.SIMULATOR -> AppPage.WINGO_SIMULATOR
+            OverlayTab.STEPS -> AppPage.WINGO_SIMULATOR
+            OverlayTab.CHAT -> AppPage.DASHBOARD
+            OverlayTab.HISTORY -> AppPage.DASHBOARD
+            OverlayTab.ADMIN -> AppPage.ADMIN_PANEL
+            OverlayTab.SETTINGS -> AppPage.SETTINGS
+        }
+        onActivePageChanged(detectedPage)
     }
     val palette = DragonPalettes.resolve(state.dragonThemeCode, state.accentColorHex)
 
@@ -405,6 +421,45 @@ fun FloatingAllInOnePanel(
                                 onSelectLanguage(next)
                             }
                         )
+                        OverlayTab.SIMULATOR -> Column(modifier = Modifier.fillMaxSize()) {
+                            Surface(
+                                color = ext.neonGreen.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, ext.neonGreen.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (isBn) {
+                                        "WINGO SIMULATOR ACTIVE • শুধুমাত্র অ্যাপের অভ্যন্তরীণ সিমুলেশন"
+                                    } else {
+                                        "WINGO SIMULATOR ACTIVE • Internal engine only"
+                                    },
+                                    fontFamily = if (isBn) BengaliFontFamily else MonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.neonGreen,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            DashboardScreen(
+                                state = state,
+                                onStartAutoBet = onStartAutoBet,
+                                onPauseAutoBet = onPauseAutoBet,
+                                onResumeAutoBet = onResumeAutoBet,
+                                onStopAutoBet = onStopAutoBet,
+                                onSimulateSingleRound = onSimulateSingleRound,
+                                onAskGeminiAnalysis = onAskGeminiAnalysis,
+                                onSelectPlatform = onSelectPlatform,
+                                onOpenChat = { activeTab = OverlayTab.CHAT },
+                                onToggleLanguage = {
+                                    val next = if (state.config.language == "en") "bn" else "en"
+                                    onSelectLanguage(next)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         OverlayTab.STEPS -> StepMakerScreen(
                             state = state,
                             onSaveConfig = onSaveStepConfig

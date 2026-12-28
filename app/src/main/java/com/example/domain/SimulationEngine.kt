@@ -236,6 +236,87 @@ object SimulationEngine {
         )
     }
 
+    fun resolvePendingBet(
+        config: UserConfig,
+        pendingBet: PendingVirtualBet,
+        mode: String,
+        forcedDigit: Int? = null
+    ): RoundResolution {
+        val digit = (forcedDigit ?: Random.nextInt(0, 10)).coerceIn(0, 9)
+        val resultLabel = if (digit >= 5) "BIG" else "SMALL"
+        val isWin = resultLabel == pendingBet.signal
+        val outcome = if (isWin) "WIN" else "LOSS"
+
+        val safeBet = roundCurrency(pendingBet.betAmount.coerceAtLeast(0.1))
+        val profitDelta = if (isWin) {
+            roundCurrency(safeBet * WIN_PAYOUT_MULTIPLIER)
+        } else {
+            roundCurrency(-safeBet)
+        }
+
+        val nextBalance = roundCurrency((config.virtualBalance + profitDelta).coerceAtLeast(0.0))
+        val nextTotalBets = config.totalBets + 1L
+        val nextTotalWins = if (isWin) config.totalWins + 1L else config.totalWins
+        val nextTotalLosses = if (!isWin) config.totalLosses + 1L else config.totalLosses
+        val nextNetProfitLoss = roundCurrency(config.netProfitLoss + profitDelta)
+
+        var stopBn: String? = null
+        var stopEn: String? = null
+
+        val nextStep: Long = if (isWin) {
+            1L
+        } else {
+            if (pendingBet.stepNumber >= config.maxSteps.toInt()) {
+                stopBn = "সর্বোচ্চ স্টেপ (${config.maxSteps}) পূর্ণ হয়েছে। ঝুঁকি নিয়ন্ত্রণে সিমুলেশন থামানো হলো।"
+                stopEn = "Maximum step (${config.maxSteps}) reached. Simulation stopped for risk control."
+                1L
+            } else {
+                (pendingBet.stepNumber + 1).toLong()
+            }
+        }
+
+        if (stopBn == null && nextBalance < config.initialBet) {
+            stopBn = "ভার্চুয়াল ব্যালেন্স প্রাথমিক অ্যামাউন্টের নিচে নেমেছে।"
+            stopEn = "Virtual balance dropped below the initial bet amount."
+        }
+        if (stopBn == null && config.stopLossLimit > 0.0 && nextNetProfitLoss <= -config.stopLossLimit) {
+            stopBn = "স্টপ-লস সীমা (-${formatBdt(config.stopLossLimit)}) স্পর্শ করেছে। অটো বেট বন্ধ করা হলো।"
+            stopEn = "Stop-loss limit (-${formatBdt(config.stopLossLimit)}) reached. Auto simulation stopped."
+        }
+        if (stopBn == null && config.takeProfitLimit > 0.0 && nextNetProfitLoss >= config.takeProfitLimit) {
+            stopBn = "টেক-প্রফিট লক্ষ্য (+${formatBdt(config.takeProfitLimit)}) অর্জিত হয়েছে। অটো বেট বন্ধ করা হলো।"
+            stopEn = "Take-profit target (+${formatBdt(config.takeProfitLimit)}) reached. Auto simulation stopped."
+        }
+
+        val simRound = SimRound(
+            roundId = pendingBet.periodId,
+            signal = pendingBet.signal,
+            confidence = pendingBet.confidence.toLong(),
+            betAmount = safeBet,
+            resultNumber = digit.toLong(),
+            resultLabel = resultLabel,
+            outcome = outcome,
+            stepNumber = pendingBet.stepNumber.toLong(),
+            balanceAfter = nextBalance,
+            profitDelta = profitDelta,
+            aiReason = "[${pendingBet.originLabel}] ${pendingBet.reasonEn}".take(500),
+            mode = mode,
+            dataSource = if (pendingBet.originSystem == "SYSTEM_2") "EXTERNAL_FEED_SIM" else "HISTORY_SIM"
+        )
+
+        return RoundResolution(
+            round = simRound,
+            nextBalance = nextBalance,
+            nextStep = nextStep,
+            nextTotalBets = nextTotalBets,
+            nextTotalWins = nextTotalWins,
+            nextTotalLosses = nextTotalLosses,
+            nextNetProfitLoss = nextNetProfitLoss,
+            stopReasonBn = stopBn,
+            stopReasonEn = stopEn
+        )
+    }
+
     fun roundCurrency(value: Double): Double = (value * 100.0).roundToLong() / 100.0
 
     fun formatBdt(value: Double): String {

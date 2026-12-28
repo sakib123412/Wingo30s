@@ -92,6 +92,7 @@ import com.example.data.AdminConfigDoc
 import com.example.data.ManagedWebsiteDoc
 import com.example.data.PlatformInfo
 import com.example.data.SignalFeedDoc
+import com.example.domain.AppPage
 import com.example.domain.BotStatus
 import com.example.ui.WingoUiState
 import com.example.ui.components.CustomPanelLogo
@@ -178,6 +179,7 @@ fun HomeWebOverlayScreen(
     onSaveAutoBotPosition: (Float, Float) -> Unit,
     onSetAutoBotVisible: (Boolean) -> Unit,
     onSetAutoBotExpanded: (Boolean) -> Unit,
+    onActivePageChanged: (AppPage) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -217,6 +219,14 @@ fun HomeWebOverlayScreen(
     var isPageError by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentLoadedUrl by remember { mutableStateOf("") }
+
+    LaunchedEffect(isPanelExpanded, state.isRegistered, forceShowAdminOverlay) {
+        if (!isPanelExpanded) {
+            onActivePageChanged(AppPage.HOME)
+        } else if (forceShowAdminOverlay) {
+            onActivePageChanged(AppPage.ADMIN_PANEL)
+        }
+    }
 
     // Draggable minimized Dragon panel bubble offset in px
     var bubbleOffsetX by remember { mutableFloatStateOf(0f) }
@@ -536,7 +546,8 @@ fun HomeWebOverlayScreen(
                         onUpdateDataSourceConfig = onUpdateDataSourceConfig,
                         onManualSyncNow = onManualSyncNow,
                         onPreviewDragonDesign = onPreviewDragonDesign,
-                        adminTriggerCount = adminTriggerCount
+                        adminTriggerCount = adminTriggerCount,
+                        onActivePageChanged = onActivePageChanged
                     )
                 }
             }

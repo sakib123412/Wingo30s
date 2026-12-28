@@ -49,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.AppPage
+import com.example.domain.AutoBotPhase
 import com.example.domain.BotStatus
 import com.example.domain.SimulationEngine
 import com.example.ui.WingoUiState
@@ -248,14 +250,38 @@ fun FloatingAutoBot(
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         // Compact telemetry
-                        AutoInfoLine("SOURCE", state.resolvedActiveSystem, ext.neonBlue)
+                        AutoInfoLine(
+                            "ENGINE PHASE",
+                            state.autoBotPhase.name,
+                            when (state.autoBotPhase) {
+                                AutoBotPhase.EXECUTING_VIRTUAL_BET, AutoBotPhase.WAITING_RESULT, AutoBotPhase.UPDATING_STATE -> ext.neonGreen
+                                AutoBotPhase.ERROR_UNAVAILABLE, AutoBotPhase.SUSPENDED_BACKGROUND -> ext.neonRed
+                                AutoBotPhase.WAITING_FOR_SIGNAL, AutoBotPhase.CONNECTING_SIGNAL, AutoBotPhase.INITIALIZING -> ext.neonBlue
+                                else -> ext.neonAmber
+                            }
+                        )
+                        AutoInfoLine(
+                            "ACTIVE PAGE",
+                            if (state.activePage == AppPage.WINGO_SIMULATOR) "WINGO SIMULATOR" else state.activePage.labelEn.uppercase(),
+                            if (state.activePage == AppPage.WINGO_SIMULATOR) ext.neonGreen else ext.neonBlue
+                        )
+                        AutoInfoLine("SOURCE", when (state.resolvedActiveSystem) {
+                            "SYSTEM_1" -> "SYS A • 20P HIST"
+                            "SYSTEM_2" -> "SYS B • EXT FEED"
+                            else -> "OFF"
+                        }, ext.neonBlue)
                         AutoInfoLine(
                             "VIRTUAL SIGNAL",
                             if (state.prediction.isSignalAvailable && state.resolvedActiveSystem != "NONE") state.prediction.signal else "WAIT / OFF",
                             if (state.prediction.signal == "BIG") ext.bigColor else if (state.prediction.signal == "SMALL") ext.smallColor else ext.neonAmber
                         )
                         AutoInfoLine(
-                            "STEP / BET",
+                            "ACTIVE BET",
+                            if (state.activeVirtualBetAmount > 0.0) SimulationEngine.formatBdt(state.activeVirtualBetAmount) else "—",
+                            if (state.activeVirtualBetAmount > 0.0) ext.neonGreen else Color.White.copy(alpha = 0.7f)
+                        )
+                        AutoInfoLine(
+                            "STEP / NEXT BET",
                             "S${state.config.currentStep}/${state.config.maxSteps} • ${SimulationEngine.formatBdt(nextBet)}",
                             ext.neonAmber
                         )
@@ -266,10 +292,36 @@ fun FloatingAutoBot(
                             if (state.config.netProfitLoss >= 0) ext.neonGreen else ext.neonRed
                         )
                         AutoInfoLine(
+                            "LAST RESULT",
+                            state.lastSimulationResultSummary,
+                            if (state.lastSimulationResultSummary.startsWith("WIN")) ext.neonGreen
+                            else if (state.lastSimulationResultSummary.startsWith("LOSS")) ext.neonRed
+                            else Color.White.copy(alpha = 0.78f)
+                        )
+                        AutoInfoLine(
                             "LAST PROCESSED",
                             state.lastProcessedPeriodId.ifBlank { "—" },
                             Color.White.copy(alpha = 0.82f)
                         )
+
+                        if (!state.backgroundSuspendedNotice.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = ext.neonAmber.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, ext.neonAmber.copy(alpha = 0.7f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = state.backgroundSuspendedNotice,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ext.neonAmber,
+                                    lineHeight = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(4.dp))
 

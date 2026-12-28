@@ -26,6 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -139,6 +142,19 @@ private fun MainWingoShell(
     )
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppLifecycleChanged(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.onAppLifecycleChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.errorMessage) {
         val msg = state.errorMessage
@@ -227,7 +243,8 @@ private fun MainWingoShell(
             onSetSignalBotExpanded = viewModel::setSignalBotExpanded,
             onSaveAutoBotPosition = viewModel::saveAutoBotPosition,
             onSetAutoBotVisible = viewModel::setAutoBotVisible,
-            onSetAutoBotExpanded = viewModel::setAutoBotExpanded
+            onSetAutoBotExpanded = viewModel::setAutoBotExpanded,
+            onActivePageChanged = viewModel::onActivePageChanged
         )
 
         SnackbarHost(

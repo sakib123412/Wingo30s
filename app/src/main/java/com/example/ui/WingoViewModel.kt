@@ -23,14 +23,19 @@ import com.example.data.SoundFeedback
 import com.example.data.UserConfig
 import com.example.data.VoiceAnnouncer
 import com.example.data.WingoRepository
+import com.example.domain.AppPage
+import com.example.domain.AutoBotPhase
+import com.example.domain.AutoBotStateMachine
 import com.example.domain.BotStatus
 import com.example.domain.HistoricalSignalLog
 import com.example.domain.HistorySignalStatus
 import com.example.domain.LiveMarketPeriodSyncEngine
 import com.example.domain.LivePeriodSnapshot
 import com.example.domain.MarketSyncStatus
+import com.example.domain.PendingVirtualBet
 import com.example.domain.PeriodHistorySignalEngine
 import com.example.domain.PeriodHistorySignalResult
+import com.example.domain.SignalGateResult
 import com.example.domain.SignalPrediction
 import com.example.domain.SignalSourceResolver
 import com.example.domain.SimulationEngine
@@ -148,7 +153,18 @@ data class WingoUiState(
     val missingRecordsCount: Int = 20,
     val missedPeriodsCount: Int = 0,
     val syncStatusMessage: String = "Configure an authorized HTTPS Wingo 30S API URL in Admin Panel.",
-    val liveSnapshot: LivePeriodSnapshot? = null
+    val liveSnapshot: LivePeriodSnapshot? = null,
+    // Internal page-state detection (never assumes external WebView data access)
+    val activePage: AppPage = AppPage.HOME,
+    // Real event-driven Auto Bot engine state
+    val autoBotPhase: AutoBotPhase = AutoBotPhase.IDLE,
+    val pendingVirtualBet: PendingVirtualBet? = null,
+    val activeVirtualBetAmount: Double = 0.0,
+    val lastSimulationResultSummary: String = "No round executed yet",
+    val engineEventLog: List<String> = emptyList(),
+    // Background lifecycle honesty
+    val isAppInForeground: Boolean = true,
+    val backgroundSuspendedNotice: String? = null
 )
 
 class WingoViewModel(
@@ -168,8 +184,12 @@ class WingoViewModel(
     private var marketSyncJob: Job? = null
     private var reconnectAttempt: Int = 0
     private var lastMarketPollMs: Long = 0L
+    private var lastExternalPollMs: Long = 0L
+    private var externalReconnectAttempt: Int = 0
     private var isPollingMarket: Boolean = false
+    private var isPollingExternal: Boolean = false
     private var lastAnnouncedLivePeriodId: String = ""
+    private var backgroundPausedAtTime: String? = null
     private var autoTickLock = false
     private var lastNotifiedPeriodKey = ""
     private var latestConfig: UserConfig = UserConfig(userId = userId ?: "local")
@@ -796,16 +816,15 @@ class WingoViewModel(
                 _localState.update {
                     it.copy(
                         isLoading = false,
-                        lastSignalUpdateTime = currentTimeString(),
-                        statusTickerBn = "সিগন্যাল সিস্টেম প্রস্তুত।",
-                        statusTickerEn = "Signal systems ready."
+                        statusTickerBn = "ইঞ্জিন প্রস্তুত — সিগন্যাল সোর্স যাচাইয়ের অপেক্ষায়।",
+                        statusTickerEn = "Engine initialized — waiting for verified signal source.",
+                        engineEventLog = AutoBotStateMachine.appendEvent(
+                            it.engineEventLog,
+                            currentTimeString(),
+                            "INIT: Profile loaded (Bal ${SimulationEngine.formatBdt(cfg.virtualBalance)}, Step ${cfg.currentStep}/${cfg.maxSteps})"
+                        )
                     )
                 }
-                val startBet = SimulationEngine.getBetAmountForStep(cfg, cfg.currentStep.toInt())
-                speakAi(
-                    bnText = "স্বাগতম। উইঙ্গো এআই বট চালু হয়েছে। ধাপ ${cfg.currentStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(startBet)}।",
-                    enText = "Welcome. Wingo AI Bot is active. Step ${cfg.currentStep}, next bet ${SimulationEngine.formatBdt(startBet)}."
-                )
             }.onFailure { err ->
                 _localState.update {
                     it.copy(
@@ -891,6 +910,15 @@ class WingoViewModel(
                 }
 
                 if (autoRefresh) {
+                    val activeSys = state.resolvedActiveSystem
+                    if (activeSys == "SYSTEM_2" && state.system2Enabled && state.signalFeeds.any { it.enabled }) {
+                        val extIntervalMs = if (externalReconnectAttempt > 0) {
+                            LiveMarketPeriodSyncEngine.nextReconnectDelayMs(externalReconnectAttempt)
+                        } else 5_000L
+                        if (lastExternalPollMs == 0L || (nowMs - lastExternalPollMs) >= extIntervalMs) {
+                            pollExternalSignalOnce(silent = true)
+                        }
+                    }
                     val minIntervalMs = when {
                         reconnectAttempt > 0 -> LiveMarketPeriodSyncEngine.nextReconnectDelayMs(reconnectAttempt)
                         computedRem == 0 -> 2_000L
@@ -901,8 +929,79 @@ class WingoViewModel(
                     }
                 }
 
+                // Event-driven Auto Bot cycle check (never executes on a blind timer!)
+                if (_localState.value.botStatus == BotStatus.RUNNING && _localState.value.isAppInForeground && !autoTickLock) {
+                    evaluateAndRunAutoBotStep()
+                }
+
                 delay(1000L)
             }
+        }
+    }
+
+    private suspend fun pollExternalSignalOnce(silent: Boolean) {
+        if (isPollingExternal) return
+        val feeds = uiState.value.signalFeeds
+        val fmt = uiState.value.externalDataFormat
+        if (feeds.none { it.enabled }) return
+        isPollingExternal = true
+        lastExternalPollMs = System.currentTimeMillis()
+        try {
+            if (!silent) {
+                _localState.update { it.copy(externalConnectionStatus = "CONNECTING", externalLastError = null) }
+            }
+            when (val res = SignalFeedClient.fetchFromFirstEnabledFeed(feeds, fmt)) {
+                is ExternalFeedFetchResult.Success -> {
+                    externalReconnectAttempt = 0
+                    val incoming = res.signal
+                    val stamp = currentTimeString()
+                    val isNewExtPeriod = incoming.periodId.isNotBlank() &&
+                        incoming.periodId != _localState.value.externalIncomingSignal?.periodId
+                    val updatedHist = (listOf(incoming) + _localState.value.externalSignalHistory).take(30)
+                    _localState.update {
+                        it.copy(
+                            externalConnectionStatus = "CONNECTED",
+                            externalLastError = null,
+                            externalIncomingSignal = incoming,
+                            externalSignalHistory = updatedHist,
+                            lastSignalUpdateTime = stamp,
+                            externalPreviewMessage = "HTTP ${res.httpCode} • ${incoming.signal} • Period: ${incoming.periodId} • ${incoming.formatUsed}",
+                            engineEventLog = if (isNewExtPeriod) {
+                                AutoBotStateMachine.appendEvent(
+                                    it.engineEventLog,
+                                    stamp,
+                                    "SYS-B SIGNAL: ${incoming.signal} for period ${incoming.periodId} (${incoming.sourceName})"
+                                )
+                            } else it.engineEventLog
+                        )
+                    }
+                    if (isNewExtPeriod && _localState.value.botStatus == BotStatus.RUNNING && _localState.value.isAppInForeground && !autoTickLock) {
+                        evaluateAndRunAutoBotStep()
+                    }
+                }
+                is ExternalFeedFetchResult.Failure -> {
+                    externalReconnectAttempt = (externalReconnectAttempt + 1).coerceAtMost(5)
+                    val stamp = currentTimeString()
+                    _localState.update {
+                        it.copy(
+                            externalConnectionStatus = "ERROR",
+                            externalLastError = res.errorMessage,
+                            lastSignalUpdateTime = stamp,
+                            externalPreviewMessage = "ERROR: ${res.errorMessage}",
+                            autoBotPhase = if (it.botStatus == BotStatus.RUNNING && it.resolvedActiveSystem == "SYSTEM_2") {
+                                AutoBotPhase.ERROR_UNAVAILABLE
+                            } else it.autoBotPhase,
+                            engineEventLog = AutoBotStateMachine.appendEvent(
+                                it.engineEventLog,
+                                stamp,
+                                "SYS-B ERROR: ${res.errorMessage.take(64)}"
+                            )
+                        )
+                    }
+                }
+            }
+        } finally {
+            isPollingExternal = false
         }
     }
 
@@ -1046,17 +1145,95 @@ class WingoViewModel(
         }
     }
 
+    fun onActivePageChanged(page: AppPage) {
+        val prev = _localState.value.activePage
+        if (prev == page) return
+        val stamp = currentTimeString()
+        _localState.update {
+            it.copy(
+                activePage = page,
+                engineEventLog = AutoBotStateMachine.appendEvent(
+                    it.engineEventLog,
+                    stamp,
+                    "PAGE: ${page.labelEn}"
+                )
+            )
+        }
+        if (page == AppPage.WINGO_SIMULATOR && _localState.value.resolvedActiveSystem != "NONE") {
+            refreshActiveSignalNow(silent = true)
+        }
+    }
+
+    fun onAppLifecycleChanged(inForeground: Boolean) {
+        val current = _localState.value
+        val stamp = currentTimeString()
+        if (!inForeground) {
+            backgroundPausedAtTime = stamp
+            val wasRunning = current.botStatus == BotStatus.RUNNING
+            viewModelScope.launch {
+                prefsStore.setSavedBotStatus(current.botStatus.name)
+            }
+            _localState.update {
+                it.copy(
+                    isAppInForeground = false,
+                    autoBotPhase = if (wasRunning) AutoBotPhase.SUSPENDED_BACKGROUND else it.autoBotPhase,
+                    backgroundSuspendedNotice = if (wasRunning) {
+                        "Background execution suspended at $stamp. Open app to resume live sync."
+                    } else null,
+                    engineEventLog = if (wasRunning) {
+                        AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "BG: Execution suspended by Android")
+                    } else it.engineEventLog
+                )
+            }
+            if (wasRunning && current.notificationsEnabled) {
+                notificationHelper?.notifyNewSignal(
+                    signal = "PAUSED (BG)",
+                    periodId = current.livePeriodId.ifBlank { "SYNC" },
+                    originLabel = "AUTO BOT",
+                    extraNote = "Background execution suspended at $stamp. Reopen app to resume."
+                )
+            }
+        } else {
+            val suspendedNote = backgroundPausedAtTime?.let {
+                "Resumed after background suspension ($it → $stamp). Re-verifying signal source..."
+            }
+            backgroundPausedAtTime = null
+            _localState.update {
+                it.copy(
+                    isAppInForeground = true,
+                    backgroundSuspendedNotice = suspendedNote,
+                    autoBotPhase = if (it.autoBotPhase == AutoBotPhase.SUSPENDED_BACKGROUND) {
+                        AutoBotPhase.CONNECTING_SIGNAL
+                    } else it.autoBotPhase,
+                    engineEventLog = if (suspendedNote != null) {
+                        AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "FG: Resumed — re-verifying data")
+                    } else it.engineEventLog
+                )
+            }
+            // Re-sync live data on resume so stale state is never trusted
+            if (current.historicalDataSource == "AUTHORIZED_API" && current.authorizedApiUrl.startsWith("https://", true)) {
+                lastMarketPollMs = 0L
+            }
+            if (current.system2Enabled) {
+                lastExternalPollMs = 0L
+            }
+        }
+    }
+
     fun startAutoBet() {
         val cfg = latestConfig
-        if (cfg.virtualBalance < cfg.initialBet) {
+        val snap = uiState.value
+        val stamp = currentTimeString()
+        val blockReason = AutoBotStateMachine.checkCanStart(cfg, snap.resolvedActiveSystem)
+        if (blockReason != null) {
             _localState.update {
                 it.copy(
                     botStatus = BotStatus.STOPPED,
-                    errorMessage = if (cfg.language == "en") {
-                        "Insufficient virtual balance. Reset simulation in Settings."
-                    } else {
-                        "ভার্চুয়াল ব্যালেন্স পর্যাপ্ত নয়। সেটিংস থেকে সিমুলেশন রিসেট করুন।"
-                    }
+                    autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
+                    errorMessage = blockReason,
+                    statusTickerBn = blockReason,
+                    statusTickerEn = blockReason,
+                    engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "START BLOCKED: $blockReason")
                 )
             }
             return
@@ -1066,71 +1243,111 @@ class WingoViewModel(
         _localState.update {
             it.copy(
                 botStatus = BotStatus.RUNNING,
-                statusTickerBn = "অটো বেট সিমুলেশন চালু হয়েছে (ভার্চুয়াল ব্যালেন্স)।",
-                statusTickerEn = "Auto Bet simulation running (virtual balance only).",
-                infoMessage = if (cfg.language == "en") "Auto simulation started" else "অটো সিমুলেশন শুরু হয়েছে"
+                autoBotPhase = AutoBotPhase.INITIALIZING,
+                backgroundSuspendedNotice = null,
+                statusTickerBn = "ইঞ্জিন চালু হচ্ছে — সিগন্যাল সোর্সে সংযোগ করা হচ্ছে...",
+                statusTickerEn = "Initializing engine — connecting to selected signal source...",
+                infoMessage = if (cfg.language == "en") "Auto Bot engine initializing" else "অটো বট ইঞ্জিন চালু হচ্ছে",
+                engineEventLog = AutoBotStateMachine.appendEvent(
+                    it.engineEventLog,
+                    stamp,
+                    "START: Initializing (${snap.resolvedActiveSystem}, Bal ${SimulationEngine.formatBdt(cfg.virtualBalance)}, S${cfg.currentStep})"
+                )
             )
         }
-        val activePred = uiState.value.prediction
-        val activeBet = SimulationEngine.getBetAmountForStep(cfg, cfg.currentStep.toInt())
-        speakAi(
-            bnText = "অটো বেট সিমুলেশন চালু হয়েছে। সিগন্যাল ${activePred.signal}, ধাপ ${cfg.currentStep}, বেট ${SimulationEngine.formatBdt(activeBet)}।",
-            enText = "Auto Bet simulation started. Signal ${activePred.signal}, step ${cfg.currentStep}, bet ${SimulationEngine.formatBdt(activeBet)}."
-        )
-        if (!autoTickLock) {
-            viewModelScope.launch { executeRoundInternal(mode = "AUTO") }
+        viewModelScope.launch {
+            _localState.update {
+                it.copy(autoBotPhase = AutoBotPhase.CONNECTING_SIGNAL)
+            }
+            when (snap.resolvedActiveSystem) {
+                "SYSTEM_1" -> {
+                    if (snap.historicalDataSource == "AUTHORIZED_API" && snap.authorizedApiUrl.startsWith("https://", true)) {
+                        pollAuthorizedMarketOnce(apiUrl = snap.authorizedApiUrl, forceManual = false)
+                    }
+                }
+                "SYSTEM_2" -> {
+                    pollExternalSignalOnce(silent = false)
+                }
+            }
+            if (_localState.value.botStatus == BotStatus.RUNNING && !autoTickLock) {
+                evaluateAndRunAutoBotStep()
+            }
         }
     }
 
     fun pauseAutoBet() {
         soundFeedback.playTick(latestConfig.soundEnabled)
+        val stamp = currentTimeString()
         viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.PAUSED.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.PAUSED,
+                autoBotPhase = AutoBotPhase.PAUSED,
+                pendingVirtualBet = null,
+                activeVirtualBetAmount = 0.0,
                 statusTickerBn = "সিমুলেশন বিরতিতে আছে (PAUSED)।",
-                statusTickerEn = "Simulation paused."
+                statusTickerEn = "Simulation paused.",
+                engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "PAUSED by user")
             )
         }
-        speakAi(
-            bnText = "অটো সিমুলেশন বিরতিতে রাখা হয়েছে।",
-            enText = "Auto simulation paused."
-        )
     }
 
     fun resumeAutoBet() {
         val cfg = latestConfig
+        val snap = uiState.value
+        val stamp = currentTimeString()
+        val blockReason = AutoBotStateMachine.checkCanStart(cfg, snap.resolvedActiveSystem)
+        if (blockReason != null) {
+            _localState.update {
+                it.copy(
+                    botStatus = BotStatus.STOPPED,
+                    autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
+                    errorMessage = blockReason,
+                    engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "RESUME BLOCKED: $blockReason")
+                )
+            }
+            return
+        }
         soundFeedback.playTick(cfg.soundEnabled)
         viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.RUNNING.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.RUNNING,
-                statusTickerBn = "পরবর্তী রাউন্ডের জন্য প্রস্তুত। (RESUMED)",
-                statusTickerEn = "Simulation resumed — ready for next round.",
-                infoMessage = if (cfg.language == "en") "Bot resumed" else "বট পুনরায় চালু হয়েছে"
+                autoBotPhase = AutoBotPhase.CONNECTING_SIGNAL,
+                backgroundSuspendedNotice = null,
+                statusTickerBn = "পুনরায় সংযোগ ও সিগন্যাল যাচাই চলছে...",
+                statusTickerEn = "Resumed — re-verifying signal source...",
+                infoMessage = if (cfg.language == "en") "Bot resumed — checking signal" else "বট পুনরায় চালু — সিগন্যাল যাচাই চলছে",
+                engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "RESUMED: Re-connecting signal source")
             )
         }
-        val nextBet = SimulationEngine.getBetAmountForStep(cfg, cfg.currentStep.toInt())
-        speakAi(
-            bnText = "বট পুনরায় চালু হয়েছে। ধাপ ${cfg.currentStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(nextBet)}।",
-            enText = "Bot resumed. Step ${cfg.currentStep}, next bet ${SimulationEngine.formatBdt(nextBet)}."
-        )
+        viewModelScope.launch {
+            if (snap.resolvedActiveSystem == "SYSTEM_1" && snap.historicalDataSource == "AUTHORIZED_API") {
+                pollAuthorizedMarketOnce(apiUrl = snap.authorizedApiUrl, forceManual = false)
+            } else if (snap.resolvedActiveSystem == "SYSTEM_2") {
+                pollExternalSignalOnce(silent = false)
+            }
+            if (_localState.value.botStatus == BotStatus.RUNNING && !autoTickLock) {
+                evaluateAndRunAutoBotStep()
+            }
+        }
     }
 
     fun stopAutoBet() {
         soundFeedback.playTick(latestConfig.soundEnabled)
+        val stamp = currentTimeString()
         viewModelScope.launch { prefsStore.setSavedBotStatus(BotStatus.STOPPED.name) }
         _localState.update {
             it.copy(
                 botStatus = BotStatus.STOPPED,
+                autoBotPhase = AutoBotPhase.STOPPED,
+                pendingVirtualBet = null,
+                activeVirtualBetAmount = 0.0,
                 statusTickerBn = "অটো সিমুলেশন বন্ধ করা হয়েছে।",
-                statusTickerEn = "Auto simulation stopped."
+                statusTickerEn = "Auto simulation stopped.",
+                engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "STOPPED by user")
             )
         }
-        speakAi(
-            bnText = "অটো সিমুলেশন বন্ধ করা হয়েছে।",
-            enText = "Auto simulation stopped."
-        )
     }
 
     fun simulateSingleRound() {
@@ -1138,15 +1355,207 @@ class WingoViewModel(
         viewModelScope.launch { executeRoundInternal(mode = "MANUAL") }
     }
 
+    private suspend fun evaluateAndRunAutoBotStep() {
+        if (autoTickLock) return
+        val cfg = latestConfig
+        val snap = uiState.value
+        val stamp = currentTimeString()
+        val effectivePeriodId = when (snap.resolvedActiveSystem) {
+            "SYSTEM_2" -> snap.externalIncomingSignal?.periodId?.takeIf { it.isNotBlank() } ?: snap.livePeriodId
+            else -> snap.livePeriodId.ifBlank { snap.currentRoundId }
+        }
+        val gate = AutoBotStateMachine.evaluateSignalGate(
+            config = cfg,
+            activeSystem = snap.resolvedActiveSystem,
+            periodId = effectivePeriodId,
+            lastProcessedPeriodId = snap.lastProcessedPeriodId,
+            prediction = snap.prediction,
+            historicalDataSource = snap.historicalDataSource,
+            marketSyncStatus = snap.marketSyncStatus,
+            externalConnectionStatus = snap.externalConnectionStatus,
+            externalLastError = snap.externalLastError,
+            syncStatusMessage = snap.syncStatusMessage,
+            nowMs = System.currentTimeMillis()
+        )
+        when (gate) {
+            is SignalGateResult.BlockedError -> {
+                _localState.update {
+                    it.copy(
+                        botStatus = BotStatus.PAUSED,
+                        autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
+                        activeVirtualBetAmount = 0.0,
+                        pendingVirtualBet = null,
+                        statusTickerBn = gate.errorMessage,
+                        statusTickerEn = gate.errorMessage,
+                        errorMessage = gate.errorMessage,
+                        engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, stamp, "BLOCKED: ${gate.errorMessage.take(72)}")
+                    )
+                }
+            }
+            is SignalGateResult.Waiting -> {
+                _localState.update {
+                    it.copy(
+                        autoBotPhase = AutoBotPhase.WAITING_FOR_SIGNAL,
+                        activeVirtualBetAmount = 0.0,
+                        statusTickerBn = gate.reason,
+                        statusTickerEn = gate.reason
+                    )
+                }
+            }
+            is SignalGateResult.Ready -> {
+                executePendingVirtualBet(gate.pendingBet, mode = "AUTO")
+            }
+        }
+    }
+
+    private suspend fun executePendingVirtualBet(pendingBet: PendingVirtualBet, mode: String) {
+        autoTickLock = true
+        try {
+            val cfg = latestConfig
+            val placeStamp = currentTimeString()
+            _localState.update {
+                it.copy(
+                    autoBotPhase = AutoBotPhase.EXECUTING_VIRTUAL_BET,
+                    pendingVirtualBet = pendingBet,
+                    activeVirtualBetAmount = pendingBet.betAmount,
+                    statusTickerBn = "ভার্চুয়াল বেট চলছে: ${SimulationEngine.formatBdt(pendingBet.betAmount)} → ${pendingBet.signal} (S${pendingBet.stepNumber})",
+                    statusTickerEn = "Executing virtual bet: ${SimulationEngine.formatBdt(pendingBet.betAmount)} on ${pendingBet.signal} (S${pendingBet.stepNumber})",
+                    engineEventLog = AutoBotStateMachine.appendEvent(
+                        it.engineEventLog,
+                        placeStamp,
+                        "BET: ${SimulationEngine.formatBdt(pendingBet.betAmount)} on ${pendingBet.signal} [P:${pendingBet.periodId}] S${pendingBet.stepNumber}"
+                    )
+                )
+            }
+
+            // Explicit waiting-for-result phase (virtual simulator settlement)
+            _localState.update {
+                it.copy(autoBotPhase = AutoBotPhase.WAITING_RESULT)
+            }
+            delay(450L)
+
+            if (_localState.value.botStatus == BotStatus.STOPPED && mode == "AUTO") {
+                _localState.update {
+                    it.copy(autoBotPhase = AutoBotPhase.STOPPED, pendingVirtualBet = null, activeVirtualBetAmount = 0.0)
+                }
+                return
+            }
+
+            val resolution = SimulationEngine.resolvePendingBet(
+                config = cfg,
+                pendingBet = pendingBet,
+                mode = mode
+            )
+            _localState.update { it.copy(autoBotPhase = AutoBotPhase.UPDATING_STATE) }
+
+            if (resolution.round.outcome == "WIN") {
+                soundFeedback.playWin(cfg.soundEnabled)
+            } else {
+                soundFeedback.playLoss(cfg.soundEnabled)
+            }
+
+            val writeRes = if (isCloudMode) {
+                repository.recordRoundAndUpdateStats(
+                    round = resolution.round,
+                    newBalance = resolution.nextBalance,
+                    newStep = resolution.nextStep,
+                    newTotalBets = resolution.nextTotalBets,
+                    newTotalWins = resolution.nextTotalWins,
+                    newTotalLosses = resolution.nextTotalLosses,
+                    newNetProfitLoss = resolution.nextNetProfitLoss
+                )
+            } else {
+                localStore.recordRoundAndUpdateStats(
+                    round = resolution.round,
+                    newBalance = resolution.nextBalance,
+                    newStep = resolution.nextStep,
+                    newTotalBets = resolution.nextTotalBets,
+                    newTotalWins = resolution.nextTotalWins,
+                    newTotalLosses = resolution.nextTotalLosses,
+                    newNetProfitLoss = resolution.nextNetProfitLoss
+                )
+            }
+
+            if (writeRes.isFailure) {
+                val err = writeRes.exceptionOrNull()?.localizedMessage ?: "Database write failed for simulated round."
+                _localState.update {
+                    it.copy(
+                        botStatus = if (mode == "AUTO") BotStatus.PAUSED else it.botStatus,
+                        autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
+                        pendingVirtualBet = null,
+                        activeVirtualBetAmount = 0.0,
+                        errorMessage = err,
+                        engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, currentTimeString(), "DB ERROR: $err")
+                    )
+                }
+                return
+            }
+
+            val doneStamp = currentTimeString()
+            prefsStore.setLastProcessedPeriod(pendingBet.periodId, doneStamp)
+            val resultSummary = AutoBotStateMachine.formatResultSummary(resolution.round)
+            val shouldStop = resolution.stopReasonBn != null
+            if (shouldStop && mode == "AUTO") {
+                prefsStore.setSavedBotStatus(BotStatus.STOPPED.name)
+            }
+
+            _localState.update {
+                it.copy(
+                    signalSourceLabel = pendingBet.originLabel,
+                    lastProcessedPeriodId = pendingBet.periodId,
+                    lastSignalUpdateTime = doneStamp,
+                    lastRoundBanner = resolution.round,
+                    lastSimulationResultSummary = resultSummary,
+                    pendingVirtualBet = null,
+                    activeVirtualBetAmount = 0.0,
+                    botStatus = if (shouldStop && mode == "AUTO") BotStatus.STOPPED else it.botStatus,
+                    autoBotPhase = when {
+                        shouldStop && mode == "AUTO" -> AutoBotPhase.STOPPED
+                        mode == "AUTO" && it.botStatus == BotStatus.RUNNING -> AutoBotPhase.WAITING_FOR_SIGNAL
+                        else -> it.autoBotPhase
+                    },
+                    statusTickerBn = if (shouldStop && mode == "AUTO") resolution.stopReasonBn!! else resultSummary,
+                    statusTickerEn = if (shouldStop && mode == "AUTO") resolution.stopReasonEn ?: "Auto simulation stopped." else resultSummary,
+                    infoMessage = if (shouldStop && mode == "AUTO") {
+                        if (cfg.language == "en") resolution.stopReasonEn else resolution.stopReasonBn
+                    } else null,
+                    engineEventLog = AutoBotStateMachine.appendEvent(
+                        it.engineEventLog,
+                        doneStamp,
+                        "RESULT: $resultSummary → Next S${resolution.nextStep}"
+                    )
+                )
+            }
+
+            if (_localState.value.notificationsEnabled) {
+                val notifyKey = "${pendingBet.periodId}_${resolution.round.outcome}"
+                if (notifyKey != lastNotifiedPeriodKey) {
+                    lastNotifiedPeriodKey = notifyKey
+                    notificationHelper?.notifyNewSignal(
+                        signal = "${pendingBet.signal} (${resolution.round.outcome})",
+                        periodId = pendingBet.periodId,
+                        originLabel = pendingBet.originLabel,
+                        extraNote = "Step ${resolution.round.stepNumber} • Bal ${SimulationEngine.formatBdt(resolution.nextBalance)}"
+                    )
+                }
+            }
+        } finally {
+            autoTickLock = false
+        }
+    }
+
     private suspend fun executeRoundInternal(mode: String) {
         autoTickLock = true
         try {
             val cfg = latestConfig
             if (cfg.virtualBalance < 0.1) {
+                val msg = if (cfg.language == "en") "Virtual balance depleted." else "ভার্চুয়াল ব্যালেন্স শেষ হয়ে গেছে।"
                 _localState.update {
                     it.copy(
                         botStatus = BotStatus.STOPPED,
-                        errorMessage = if (cfg.language == "en") "Virtual balance depleted." else "ভার্চুয়াল ব্যালেন্স শেষ হয়ে গেছে।"
+                        autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
+                        errorMessage = msg,
+                        engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, currentTimeString(), "MANUAL BLOCKED: $msg")
                     )
                 }
                 return
@@ -1190,9 +1599,11 @@ class WingoViewModel(
                 _localState.update {
                     it.copy(
                         botStatus = BotStatus.STOPPED,
+                        autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
                         statusTickerBn = msgBn,
                         statusTickerEn = msgEn,
-                        errorMessage = if (cfg.language == "en") msgEn else msgBn
+                        errorMessage = if (cfg.language == "en") msgEn else msgBn,
+                        engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, currentTimeString(), "BLOCKED: Both systems OFF")
                     )
                 }
                 speakAi(msgBn, msgEn, flush = true)
@@ -1237,9 +1648,11 @@ class WingoViewModel(
                                 externalConnectionStatus = "ERROR",
                                 externalLastError = err,
                                 botStatus = if (mode == "AUTO") BotStatus.PAUSED else it.botStatus,
+                                autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
                                 statusTickerBn = "সিস্টেম ২ সংযোগ ব্যর্থ: $err (কোনো ফেক সিগন্যাল তৈরি হয়নি)",
                                 statusTickerEn = "System 2 error: $err (No fake signal generated)",
-                                errorMessage = if (cfg.language == "en") "System 2 error: $err" else "সিস্টেম ২ ত্রুটি: $err"
+                                errorMessage = if (cfg.language == "en") "System 2 error: $err" else "সিস্টেম ২ ত্রুটি: $err",
+                                engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, currentTimeString(), "SYS B ERROR: $err")
                             )
                         }
                         speakAi(
@@ -1344,10 +1757,12 @@ class WingoViewModel(
             }
 
             if (writeRes.isFailure) {
+                val err = writeRes.exceptionOrNull()?.localizedMessage ?: "Could not save simulated round."
                 _localState.update {
                     it.copy(
-                        errorMessage = writeRes.exceptionOrNull()?.localizedMessage
-                            ?: "Could not save simulated round."
+                        autoBotPhase = AutoBotPhase.ERROR_UNAVAILABLE,
+                        errorMessage = err,
+                        engineEventLog = AutoBotStateMachine.appendEvent(it.engineEventLog, currentTimeString(), "DB ERROR: $err")
                     )
                 }
                 return
@@ -1355,6 +1770,7 @@ class WingoViewModel(
 
             val stamp = currentTimeString()
             prefsStore.setLastProcessedPeriod(roundId, stamp)
+            val resultSummary = AutoBotStateMachine.formatResultSummary(resolution.round)
 
             val shouldStop = resolution.stopReasonBn != null
             if (shouldStop && mode == "AUTO") {
@@ -1366,7 +1782,9 @@ class WingoViewModel(
                     lastProcessedPeriodId = roundId,
                     lastSignalUpdateTime = stamp,
                     lastRoundBanner = resolution.round,
+                    lastSimulationResultSummary = resultSummary,
                     botStatus = if (shouldStop && mode == "AUTO") BotStatus.STOPPED else it.botStatus,
+                    autoBotPhase = if (shouldStop && mode == "AUTO") AutoBotPhase.STOPPED else it.autoBotPhase,
                     statusTickerBn = if (shouldStop && mode == "AUTO") {
                         resolution.stopReasonBn!!
                     } else if (resolution.round.outcome == "WIN") {
@@ -1385,7 +1803,12 @@ class WingoViewModel(
                         if (cfg.language == "en") resolution.stopReasonEn else resolution.stopReasonBn
                     } else {
                         null
-                    }
+                    },
+                    engineEventLog = AutoBotStateMachine.appendEvent(
+                        it.engineEventLog,
+                        stamp,
+                        "MANUAL: $resultSummary → Next S${resolution.nextStep}"
+                    )
                 )
             }
             val nextBetAmount = SimulationEngine.getBetAmountForStep(
@@ -1427,7 +1850,7 @@ class WingoViewModel(
     fun requestGeminiSignalAnalysis() {
         if (_localState.value.isAiAnalyzingSignal) return
         val cfg = latestConfig
-        val roundId = SimulationEngine.generateRoundId(cfg.totalBets + 1L)
+        val roundId = _localState.value.livePeriodId.ifBlank { "UNSYNCED" }
         val summary = if (latestRounds.isEmpty()) {
             "No prior rounds yet."
         } else {
@@ -1498,8 +1921,9 @@ class WingoViewModel(
         val trimmed = userText.trim()
         if (trimmed.isEmpty() || _localState.value.isChatStreaming) return
         val cfg = latestConfig
-        val currentRoundId = SimulationEngine.generateRoundId(cfg.totalBets + 1L)
-        val currentPred = _localState.value.prediction
+        val snap = uiState.value
+        val currentRoundId = snap.livePeriodId.ifBlank { "UNSYNCED" }
+        val currentPred = snap.prediction
 
         val historyContents = latestChat.takeLast(14).map { doc ->
             content(if (doc.sender == "USER") "user" else "model") {
@@ -1518,9 +1942,11 @@ class WingoViewModel(
             .joinToString(", ") { "S${it.stepNumber}:${SimulationEngine.formatBdt(it.amount)}" }
 
         val contextSnapshot = """
-            Round ID: $currentRoundId
-            Bot Status: ${_localState.value.botStatus.name}
-            Current Signal: ${currentPred.signal} (${currentPred.confidence}% indicative, simulated)
+            Active Page: ${snap.activePage.labelEn}
+            Period ID: $currentRoundId (Sync: ${snap.marketSyncStatus.name})
+            Bot Status: ${snap.botStatus.name} | Phase: ${snap.autoBotPhase.name}
+            Signal Source: ${snap.resolvedActiveSystem} | Available: ${currentPred.isSignalAvailable}
+            Current Signal: ${if (currentPred.isSignalAvailable) currentPred.signal else "UNAVAILABLE (${currentPred.reasonEn})"}
             Virtual Balance: ${SimulationEngine.formatBdt(cfg.virtualBalance)} (Start: ${SimulationEngine.formatBdt(cfg.startingBalance)})
             Net P/L: ${SimulationEngine.formatBdt(cfg.netProfitLoss)} | Bets: ${cfg.totalBets} | W/L: ${cfg.totalWins}/${cfg.totalLosses}
             Current Step: ${cfg.currentStep}/${cfg.maxSteps} | Multiplier: ${cfg.multiplier}x
@@ -1660,11 +2086,21 @@ class WingoViewModel(
     }
 
     fun announceCurrentStatus() {
-        val snap = _localState.value
+        val snap = uiState.value
         val cfg = latestConfig
         val bet = SimulationEngine.getBetAmountForStep(cfg, cfg.currentStep.toInt())
-        val bn = "বর্তমান সিগন্যাল ${snap.prediction.signal}, কনফিডেন্স ${snap.prediction.confidence} শতাংশ। ধাপ ${cfg.currentStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(bet)}। ভার্চুয়াল ব্যালেন্স ${SimulationEngine.formatBdt(cfg.virtualBalance)}। ${snap.statusTickerBn}"
-        val en = "Current signal ${snap.prediction.signal}, confidence ${snap.prediction.confidence} percent. Step ${cfg.currentStep}, next bet ${SimulationEngine.formatBdt(bet)}. Virtual balance ${SimulationEngine.formatBdt(cfg.virtualBalance)}. ${snap.statusTickerEn}"
+        val sigText = if (snap.prediction.isSignalAvailable) {
+            "signal ${snap.prediction.signal} from ${snap.resolvedActiveSystem}"
+        } else {
+            "no verified signal available (${snap.marketSyncStatus.name})"
+        }
+        val sigTextBn = if (snap.prediction.isSignalAvailable) {
+            "সিগন্যাল ${snap.prediction.signal} (${snap.resolvedActiveSystem})"
+        } else {
+            "কোনো ভেরিফাইড সিগন্যাল নেই (${snap.marketSyncStatus.name})"
+        }
+        val bn = "ইঞ্জিন ফেজ ${snap.autoBotPhase.name}, $sigTextBn। ধাপ ${cfg.currentStep}, পরবর্তী বেট ${SimulationEngine.formatBdt(bet)}। ভার্চুয়াল ব্যালেন্স ${SimulationEngine.formatBdt(cfg.virtualBalance)}।"
+        val en = "Engine phase ${snap.autoBotPhase.name}, $sigText. Step ${cfg.currentStep}, next bet ${SimulationEngine.formatBdt(bet)}. Virtual balance ${SimulationEngine.formatBdt(cfg.virtualBalance)}."
         val lang = cfg.language
         voiceAnnouncer.speak(text = if (lang == "en") en else bn, enabled = true, language = lang, flush = true)
     }
